@@ -69,8 +69,19 @@
   <div class="table">
     <div class="board-wrap">
       <svg id="board" viewBox="-470 -470 940 940" aria-label="Marbles board"></svg>
-      <div id="dieBox" class="die" hidden></div>
-      <div id="deck" class="pile deck" aria-label="Deck"><div class="stack"></div><span class="count" id="deckCount"></span></div>
+      <div class="corner-l">
+        <div id="deck" class="pile deck" aria-label="Deck"><div class="stack"></div><span class="count" id="deckCount"></span></div>
+        <div id="dieBox" class="die" hidden></div>
+      </div>
+      <div id="winBox" class="winbox" hidden>
+        <div class="wincard" role="dialog" aria-labelledby="winTitle">
+          <button id="winClose" class="ghost close" aria-label="Close">✕</button>
+          <p id="winPlace" class="winplace"></p>
+          <h2 id="winTitle"></h2>
+          <p id="winSub" class="hint"></p>
+          <div id="winActs" class="row"></div>
+        </div>
+      </div>
       <div id="discard" class="pile discard" aria-label="Discard pile"></div>
     </div>
     <aside class="side">
@@ -82,6 +93,9 @@
     </aside>
   </div>
 </section>
+
+<div id="banner" class="banner" hidden role="status"></div>
+<canvas id="confetti" hidden></canvas>
 
 <dialog id="rules">
   <form method="dialog"><button class="ghost close">Close</button></form>

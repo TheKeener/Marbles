@@ -331,8 +331,9 @@
 
   // Everything the current player may do right now.
   function legalMoves(state) {
-    if (state.phase !== 'play' || state.winner != null) return [];
+    if (state.phase !== 'play') return [];
     const p = state.current;
+    if (isOut(state, p)) return [];
     const pend = state.pending;
     if (!pend) {
       let res = [];
@@ -354,6 +355,28 @@
       return withKeys(splitStepMoves(state, p, pend.remaining, pend.used), { src: 'split', card: pend.card });
     }
     return [];
+  }
+
+  // ---------- move paths (for animation) ----------
+  // The spots a marble passes through, one hop at a time, ending at mv.to.
+  function movePath(state, p, mv) {
+    const seat = state.players[p].seat;
+    const from = mv.from, to = mv.to, n = mv.n;
+    const T = (i) => ({ t: 'track', i: mod(i, TRACK) });
+    if (mv.kind === 'out' || mv.kind === 'joker' || mv.kind === 'swap' || !from || !to) return to ? [to] : [];
+    if (from.t === 'center') return [to];
+    if (from.t === 'fin') { const r = []; for (let k = from.i + 1; k <= to.i; k++) r.push({ t: 'fin', i: k }); return r; }
+    const dir = mv.kind === 'back' ? -1 : 1;
+    const walk = (s) => { const r = []; for (let k = 1; k <= s; k++) r.push(T(from.i + dir * k)); return r; };
+    if (mv.via === 'center') return walk(n - 1).concat([{ t: 'center' }]);
+    if (mv.via === 'through') return walk(n - 2).concat([{ t: 'center' }, to]);
+    if (to.t === 'fin') {
+      const s = n - (to.i + 1);
+      const r = walk(s);
+      for (let k = 0; k <= to.i; k++) r.push({ t: 'fin', i: k });
+      return r;
+    }
+    return walk(n);
   }
 
   // ---------- applying ----------
@@ -415,14 +438,14 @@
   function log(state, text, extra) {
     state.logSeq = (state.logSeq || 0) + 1;
     state.log.push(Object.assign({ t: text, id: state.logSeq }, extra || {}));
-    if (state.log.length > 200) state.log.splice(0, state.log.length - 200);
+    if (state.log.length > 300) state.log.splice(0, state.log.length - 300);
   }
 
   function drawCard(state, rng) {
     if (state.deck.length === 0) {
       state.deck = shuffle(state.discard, rng);
       state.discard = [];
-      if (state.deck.length) log(state, 'The discard pile was shuffled back into the deck');
+      if (state.deck.length) log(state, 'The deck ran out, so the discard pile was shuffled back in', { shuffle: true });
     }
     return state.deck.pop();
   }
@@ -434,14 +457,61 @@
     state.discard.push(card);
   }
 
+  const ORD = ['1st', '2nd', '3rd', '4th', '5th', '6th'];
+  const isOut = (state, p) => (state.places || []).includes(p);
+  const activePlayers = (state) => state.players.map((_, i) => i).filter((i) => !isOut(state, i));
+
+  // Returns false (keep going), 'next' (player finished, play moves on) or 'over' (game paused or finished).
   function checkWin(state, p) {
-    if (state.marbles[p].every((l) => l.t === 'fin')) {
+    if (isOut(state, p) || !state.marbles[p].every((l) => l.t === 'fin')) return false;
+    state.places = state.places || [];
+    state.places.push(p);
+    const place = state.places.length;
+    state.discard.push(...state.hands[p]);
+    state.hands[p] = [];
+    state.pending = null;
+    if (place === 1) {
       state.winner = p;
-      state.phase = 'over';
-      log(state, `${nameOf(state, p)} got all four marbles home and wins!`, { win: true });
-      return true;
+      state.players[p].wins = (state.players[p].wins || 0) + 1;
+      log(state, `${nameOf(state, p)} got all four marbles home and wins! (1st place)`, { win: true, place, p });
+    } else {
+      log(state, `${nameOf(state, p)} got all four marbles home: ${ORD[place - 1]} place!`, { win: true, place, p });
     }
-    return false;
+    const left = activePlayers(state);
+    if (left.length <= 1) {
+      if (left.length === 1) {
+        state.places.push(left[0]);
+        log(state, `${nameOf(state, left[0])} finishes in ${ORD[state.places.length - 1]} place`, { place: state.places.length, p: left[0] });
+      }
+      state.phase = 'over';
+      state.final = true;
+      state.canContinue = false;
+      return 'over';
+    }
+    if (place === 1) {
+      // The others may agree to keep playing for the remaining places.
+      state.phase = 'over';
+      state.canContinue = true;
+      state.votes = [];
+      return 'over';
+    }
+    return 'next';
+  }
+
+  // A remaining player agrees to keep playing after the winner. When all agree, play resumes.
+  function voteContinue(state0, p, rng = Math.random) {
+    const state = clone(state0);
+    if (state.phase !== 'over' || !state.canContinue || isOut(state, p)) return state;
+    if (!state.votes.includes(p)) state.votes.push(p);
+    const left = activePlayers(state);
+    if (left.every((q) => state.votes.includes(q))) {
+      state.phase = 'play';
+      state.canContinue = false;
+      state.votes = [];
+      log(state, `Everyone else keeps playing for ${ORD[state.places.length]} place`);
+      return endTurn(state, rng);
+    }
+    return state;
   }
 
   function noteKill(state) {
@@ -457,6 +527,9 @@
     const p = state.current;
     const mv = legalMoves(state).find((x) => x.key === key);
     if (!mv) throw new Error('Illegal move');
+    const anim = mv.kind === 'roll' ? null
+      : mv.kind === 'swap' ? { swap: [mv.a, mv.b] }
+        : { p, m: mv.m, path: movePath(state, p, mv) };
     state.lastMove = { p, from: mv.from || null, to: mv.to || null, kind: mv.kind };
 
     // Card bookkeeping
@@ -471,9 +544,11 @@
 
     if (mv.kind === 'split') {
       applyRaw(state, p, mv);
-      log(state, describe(state, p, mv), { moved: true });
+      log(state, describe(state, p, mv), { moved: true, anim: withKill(anim, state) });
       noteKill(state);
-      if (checkWin(state, p)) return state;
+      const w0 = checkWin(state, p);
+      if (w0 === 'over') return state;
+      if (w0 === 'next') return endTurn(state, rng);
       const prev = state.pending && state.pending.type === 'split' ? state.pending : { remaining: 7, used: [], card: mv.card };
       const remaining = prev.remaining - mv.n;
       const used = prev.used.concat([mv.m]);
@@ -486,9 +561,11 @@
     }
 
     applyRaw(state, p, mv);
-    log(state, describe(state, p, mv), { moved: true });
+    log(state, describe(state, p, mv), { moved: true, anim: withKill(anim, state) });
     noteKill(state);
-    if (checkWin(state, p)) return state;
+    const w = checkWin(state, p);
+    if (w === 'over') return state;
+    if (w === 'next') return endTurn(state, rng);
 
     if (mv.src === 'dice') {
       const v = state.pending.value;
@@ -506,7 +583,7 @@
         log(state, `${nameOf(state, p)} drew ${cardLabel(c)} and must play it`, { draw: c, p });
         state.pending = { type: 'bonus', card: c };
         if (legalMoves(state).length === 0) {
-          log(state, `  …but it has no valid move, so it is discarded`);
+          log(state, `  …but ${nameOf(state, p)} can't use it, so it is discarded`, { noMove: true });
           state.discard.push(c);
           state.pending = null;
           return endTurn(state, rng);
@@ -517,13 +594,18 @@
     return endTurn(state, rng);
   }
 
+  function withKill(anim, state) {
+    if (anim && state._killed) anim.killed = state._killed;
+    return anim;
+  }
+
   function rollAndContinue(state, p, rng) {
     const v = rollDie(rng);
     state.lastRoll = { p, value: v, n: (state.lastRoll && state.lastRoll.n || 0) + 1 };
     state.pending = { type: 'dice', value: v };
     log(state, `${nameOf(state, p)} rolled a ${v}`, { roll: v });
     if (legalMoves(state).length === 0) {
-      log(state, `  …no valid move for a ${v}`);
+      log(state, `  …${nameOf(state, p)} has no valid move for a ${v}`, { noMove: true });
       state.pending = null;
       if (v === 6) return rollAndContinue(state, p, rng);
       return endTurn(state, rng);
@@ -547,7 +629,7 @@
     return newRound(state, rng);
   }
 
-  function newRound(state, rng) {
+  function newRound(state, rng, depth = 0) {
     const n = state.players.length;
     for (let p = 0; p < n; p++) {
       if (state.hands[p].length) {
@@ -555,33 +637,36 @@
         state.hands[p] = [];
       }
     }
-    if (state.round > 0) state.dealer = (state.dealer + 1) % n;
+    const active = activePlayers(state);
+    const nextActive = (i) => { for (let k = 1; k <= n; k++) { const j = (i + k) % n; if (!isOut(state, j)) return j; } return i; };
+    if (state.round > 0) state.dealer = nextActive(state.dealer);
     state.round += 1;
-    if (state.deck.length < 4 * n) {
+    if (state.deck.length < 4 * active.length) {
       state.deck = shuffle(state.deck.concat(state.discard), rng);
       state.discard = [];
-      log(state, `${nameOf(state, state.dealer)} gathers and shuffles the deck`);
+      log(state, `The deck is running low: ${nameOf(state, state.dealer)} gathers and shuffles all the cards`, { shuffle: true });
     }
-    for (let k = 0; k < 4; k++) for (let i = 1; i <= n; i++) state.hands[(state.dealer + i) % n].push(state.deck.pop());
-    log(state, `Round ${state.round}: ${nameOf(state, state.dealer)} deals 4 cards to everyone`, { round: true });
-    state.current = state.dealer; // endTurn moves to the player after the dealer
-    // find first player with a legal move, starting left of dealer
-    let idx = state.dealer;
-    for (let tries = 0; tries < n; tries++) {
-      idx = (idx + 1) % n;
+    const order = [];
+    for (let i = 1; i <= n; i++) { const j = (state.dealer + i) % n; if (!isOut(state, j)) order.push(j); }
+    for (let k = 0; k < 4; k++) for (const j of order) state.hands[j].push(state.deck.pop());
+    log(state, `Round ${state.round}: ${nameOf(state, state.dealer)} deals 4 cards to everyone`, { round: true, deal: order });
+    for (const idx of order) {
       state.current = idx;
       if (legalMoves(state).length > 0) return state;
       log(state, `${nameOf(state, idx)} has no valid moves and is skipped`, { skip: true });
     }
     // Extremely unlikely: nobody can do anything with a fresh deal. Deal again.
-    return newRound(state, rng);
+    if (depth > 20) return state;
+    return newRound(state, rng, depth + 1);
   }
 
   // players: [{name, seat}] in any order; seat = 0..5 (red, yellow, green, white, black, blue)
   function newGame(players, rng = Math.random) {
-    const ps = players.slice().sort((a, b) => a.seat - b.seat).map((pl) => Object.assign({}, pl, { color: COLORS[pl.seat] }));
+    const ps = players.slice().sort((a, b) => a.seat - b.seat).map((pl) => Object.assign({}, pl, { color: COLORS[pl.seat], wins: pl.wins || 0 }));
     const state = {
       v: 1,
+      gameId: Math.random().toString(36).slice(2, 10),
+      places: [],
       players: ps,
       marbles: ps.map(() => [0, 1, 2, 3].map(() => ({ t: 'home' }))),
       hands: ps.map(() => []),
@@ -626,7 +711,7 @@
     entrySpot, exitSpot, isCorner,
     newDeck, rankOf, suitOf, cardKinds, cardLabel,
     locKey, sameLoc,
-    forwardDests, backwardDests, legalMoves, applyMove, newGame, redact, clone,
+    forwardDests, backwardDests, legalMoves, applyMove, voteContinue, newGame, redact, clone, movePath, ORD,
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.MarblesEngine = api;

@@ -159,6 +159,31 @@
     el('path', { d: 'M-10 -44 L10 -44 L0 -29 Z' }, ptr);
   }
   const marbleEls = new Map();
+  const pins = new Map(); // marble id -> count; pinned marbles stay where they are until their move animation runs
+  const pin = (id) => pins.set(id, (pins.get(id) || 0) + 1);
+  const unpin = (id) => { const n = (pins.get(id) || 0) - 1; if (n > 0) pins.set(id, n); else pins.delete(id); };
+  function setXY(g, xy, scale) {
+    g._xy = xy;
+    g.setAttribute('transform', `translate(${xy[0].toFixed(1)} ${xy[1].toFixed(1)})${scale && scale !== 1 ? ` scale(${scale.toFixed(3)})` : ''}`);
+  }
+  // Move a marble in a straight line with requestAnimationFrame (works the same in every browser).
+  function glide(g, to, ms, hop) {
+    const from = g._xy || to;
+    const token = (g._anim = (g._anim || 0) + 1);
+    g._target = to;
+    if (!ms || (from[0] === to[0] && from[1] === to[1])) { setXY(g, to); return Promise.resolve(); }
+    return new Promise((resolve) => {
+      const t0 = performance.now();
+      const step = (now) => {
+        if (g._anim !== token) return resolve();
+        const t = Math.min(1, (now - t0) / ms);
+        const e = t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;
+        setXY(g, [from[0] + (to[0] - from[0]) * e, from[1] + (to[1] - from[1]) * e], hop ? 1 + 0.22 * Math.sin(Math.PI * t) : 1);
+        if (t < 1) requestAnimationFrame(step); else resolve();
+      };
+      requestAnimationFrame(step);
+    });
+  }
   function drawMarbles() {
     const st = app.state;
     if (drawnPlayers !== st.players.length) { layers.marbles.textContent = ''; marbleEls.clear(); drawnPlayers = st.players.length; }
@@ -175,8 +200,12 @@
           g.addEventListener('click', () => onMarbleClick(p, m));
           marbleEls.set(id, g);
         }
-        const [x, y] = locXY(p, loc, loc.t === 'home' ? h++ : 0);
-        g.style.transform = `translate(${x}px, ${y}px)`;
+        const xy = locXY(p, loc, loc.t === 'home' ? h++ : 0);
+        if (!g._xy) { setXY(g, xy); return; }
+        if (pins.has(id)) return;
+        const tg = g._target || g._xy;
+        if (tg[0] === xy[0] && tg[1] === xy[1]) return;
+        glide(g, xy, 320);
       });
     });
   }
@@ -260,16 +289,15 @@
     const hit = targets.find((t) => E.locKey(t.loc) === E.locKey(loc) && (loc.t !== 'fin' || t.p === p) && loc.t !== 'home');
     if (hit) return play(hit.mv.key);
     if (srcs.has(id)) {
+      // picking a marble only previews where it can go; tapping a preview confirms the move
       app.sel.pick = app.sel.pick === id ? null : id;
-      // auto-play when the picked marble has exactly one place to go
-      const next = sourcesAndTargets().targets;
-      const uniq = [...new Set(next.map((t) => t.mv.key))];
-      if (app.sel.pick && uniq.length === 1) return play(uniq[0]);
+      app.sel.manual = true;
       render();
     }
   }
 
   function play(key) {
+    if (app.busy) return;
     app.sel = { card: null, kind: null, pick: null };
     if (app.mode === 'client') {
       send(app.conn, { t: 'move', key, token: myToken });
@@ -301,8 +329,8 @@
     const meSeat = app.mode === 'local' || app.me < 0 ? 0 : st.players[app.me].seat;
     viewRot = -60 * meSeat;
     drawStatic();
-    drawMarbles();
     ingestLog();
+    drawMarbles();
     const busy = app.busy && app.animNow;
 
     const L = myLegal();
@@ -313,11 +341,11 @@
     // status line
     let status = '', sub = '';
     if (busy) {
-      const nm = esc(cur.name);
-      status = busy.t === 'roll' ? `${nm} is rolling…` : busy.t === 'draw' ? `${esc(st.players[busy.p ?? st.current].name)} is drawing a card…` : 'Shuffling the deck…';
+      const who = esc(st.players[busy.p ?? st.current].name);
+      status = { roll: `${who} is rolling…`, draw: `${who} is drawing a card…`, shuffle: 'Shuffling the deck…', deal: 'Dealing the cards…', move: `${who} is moving…`, notice: busy.text, win: busy.text }[busy.t] || '…';
     } else if (st.phase === 'over') {
-      status = `${esc(st.players[st.winner].name)} wins!`;
-      sub = app.mode === 'client' ? 'Ask the host to start a new game.' : 'Start a new game from the menu.';
+      status = st.winner != null ? `${esc(st.players[st.winner].name)} wins!` : 'Game over';
+      sub = standingsText(st);
     } else if (isMyTurn()) {
       const who = app.mode === 'local' ? `${esc(cur.name)}'s turn` : 'Your turn';
       if (!pend) status = `${who}: pick a card`;
@@ -331,6 +359,9 @@
       if (pend && pend.type === 'split') sub = `${esc(cur.name)} is splitting a 7`;
       if (pend && pend.type === 'bonus') sub = `${esc(cur.name)} drew ${E.cardLabel(pend.card)}`;
     }
+    const myTurnNow = isMyTurn() && !busy;
+    $('status').classList.toggle('myturn', myTurnNow);
+    document.title = myTurnNow && app.mode !== 'local' ? '● Your turn · Marbles' : 'Marbles';
     $('status').innerHTML = `<span style="color:${COLOR_HEX[cur.color][1] === '#25252b' ? '#cfcfd8' : COLOR_HEX[cur.color][1]}">●</span> ${status}${sub ? `<small>${sub}</small>` : ''}`;
 
     // hand
@@ -342,6 +373,7 @@
 
     // action buttons
     const acts = [];
+    if (st.phase === 'over' && !busy) acts.push(overActionsHTML(st));
     if (isMyTurn() && !busy) {
       let pool = [];
       if (pend && pend.type === 'bonus') { app.sel.card = pend.card; pool = L; }
@@ -357,9 +389,11 @@
     // highlights
     layers.marks.textContent = '';
     layers.targets.textContent = '';
-    if (st.lastMove && st.lastMove.from && st.lastMove.from.t === 'track') {
-      const [x, y] = trackXY(st.lastMove.from.i);
-      el('circle', { cx: x, cy: y, r: 17, class: 'lastfrom' }, layers.marks);
+    // When only one marble (or only home marbles) can move, pick it right away so its moves preview.
+    if (!app.sel.pick && !app.sel.manual) {
+      const s0 = sourcesAndTargets().srcs;
+      const groups = new Set([...s0].map((id) => { const [pp, mm] = id.split('-').map(Number); return st.marbles[pp][mm].t === 'home' ? 'home' + pp : id; }));
+      if (groups.size === 1) app.sel.pick = [...s0][0];
     }
     const { srcs, targets } = sourcesAndTargets();
     for (const [id, g] of marbleEls) {
@@ -384,18 +418,142 @@
     $('players').innerHTML = st.players.map((p, i) => {
       const fin = st.marbles[i].filter((l) => l.t === 'fin').length;
       const online = !st.online || st.online[i] !== false;
-      const tags = [i === st.dealer ? 'dealer' : '', `${st.hands[i].length} cards`, `${fin}/4 home`].filter(Boolean).join(' · ');
-      return `<li class="${i === st.current && st.phase === 'play' ? 'turn' : ''} ${online ? '' : 'off'}"><span class="dot" style="background:${COLOR_HEX[p.color][1]}"></span>${esc(p.name)}${i === app.me && app.mode !== 'local' ? ' (you)' : ''}${online ? '' : ' (away)'}<span class="meta">${tags}</span></li>`;
+      const place = (st.places || []).indexOf(i);
+      const tags = [place >= 0 ? `<b class="place">${E.ORD[place]}</b>` : '', i === st.dealer ? 'dealer' : '', place >= 0 ? '' : `${st.hands[i].length} cards`, `${fin}/4 home`].filter(Boolean).join(' · ');
+      return `<li class="${i === st.current && st.phase === 'play' ? 'turn' : ''} ${online ? '' : 'off'}"><span class="dot" style="background:${COLOR_HEX[p.color][1]}"></span>${esc(p.name)}${winsBadge(p.wins)}${i === app.me && app.mode !== 'local' ? ' (you)' : ''}${online ? '' : ' (away)'}<span class="meta">${tags}</span></li>`;
     }).join('');
 
-    // log (newest first)
-    // while a roll or draw is animating, hold back the log lines that would give away the result
-    $('log').innerHTML = st.log.filter((l) => !busy || l.id < busy.id).slice(-60).reverse().map((l) => `<li class="${l.kill ? 'kill' : ''}${l.win ? 'win' : ''}${l.round ? 'round' : ''}">${esc(l.t)}</li>`).join('');
+    renderLog(busy);
 
     // deck and discard
     renderPiles();
     // die: stays up while a rolled number is waiting to be used
     if (!busy && pend && pend.type === 'dice') { const d = $('dieBox'); d.hidden = false; setDie(pend.value); clearTimeout(render.dieT); }
+
+    // a banner when the turn comes to you (or, on one device, to the next player)
+    const turnKey = st.phase === 'play' ? `${st.gameId}:${st.round}:${st.current}:${st.log.length && st.log[st.log.length - 1].id}` : '';
+    if (!busy && st.phase === 'play' && isMyTurn()) {
+      const who = st.current;
+      if (app.turnWho !== `${st.gameId}:${who}` || app.turnKey === '') {
+        showBanner(app.mode === 'local' ? `${cur.name}'s turn` : 'Your turn!', 'turn', 1800);
+      }
+      app.turnWho = `${st.gameId}:${who}`;
+    } else if (!busy) app.turnWho = null;
+    app.turnKey = turnKey;
+  }
+
+  const winsBadge = (n) => (n ? ` <span class="wins" title="${n} win${n > 1 ? 's' : ''}">🏆${n > 1 ? n : ''}</span>` : '');
+  function standingsText(st) {
+    const pl = st.places || [];
+    if (!pl.length) return '';
+    return pl.map((p, k) => `${E.ORD[k]}: ${esc(st.players[p].name)}`).join(' · ');
+  }
+  function overActionsHTML(st) {
+    const out = [];
+    const remaining = st.players.map((_, i) => i).filter((i) => !(st.places || []).includes(i));
+    if (st.canContinue) {
+      const nextPlace = E.ORD[(st.places || []).length];
+      const votes = st.votes || [];
+      if (app.mode === 'local') out.push(`<button data-act="continue">Keep playing for ${nextPlace} place</button>`);
+      else if (remaining.includes(app.me)) {
+        if (votes.includes(app.me)) out.push(`<span class="hint">You agreed to keep playing. ${votes.length} of ${remaining.length} agreed so far.</span>`);
+        else out.push(`<button data-act="continue">Keep playing for ${nextPlace} place</button><span class="hint">${votes.length} of ${remaining.length} agreed</span>`);
+      } else out.push(`<span class="hint">The others can keep playing for ${nextPlace} place. ${votes.length} of ${remaining.length} agreed so far.</span>`);
+    }
+    if (app.mode === 'host' || app.mode === 'local') {
+      out.push('<button data-act="again" class="ghost">New game, same players</button>');
+      out.push('<button data-act="lobby" class="ghost">Back to the lobby</button>');
+    } else if (!st.canContinue) out.push('<span class="hint">Waiting for the host to start a new game.</span>');
+    return out.join('');
+  }
+
+  // ---------------- log ----------------
+  // Oldest at the top, newest at the bottom, and it keeps the whole game (until a new game starts).
+  const logAll = [];
+  let logGame = null, logShown = 0;
+  function renderLog(busy) {
+    const st = app.state;
+    const box = $('log');
+    if (st.gameId !== logGame) { logAll.length = 0; logGame = st.gameId; logShown = 0; box.textContent = ''; }
+    const lastAll = logAll.length ? logAll[logAll.length - 1].id : 0;
+    for (const l of st.log) if (l.id > lastAll) logAll.push(l);
+    // while an animation is playing, hold back the lines that would give away what happens
+    const limit = busy ? busy.id : Infinity;
+    const add = logAll.filter((l) => l.id > logShown && l.id < limit);
+    if (!add.length) return;
+    const atBottom = logShown === 0 || box.scrollHeight - box.scrollTop - box.clientHeight < 40;
+    const frag = document.createDocumentFragment();
+    for (const l of add) {
+      const li = document.createElement('li');
+      li.className = [l.kill && 'kill', l.win && 'win', l.round && 'round', (l.skip || l.noMove) && 'bad', l.shuffle && 'round'].filter(Boolean).join(' ');
+      li.textContent = l.t;
+      frag.appendChild(li);
+    }
+    box.appendChild(frag);
+    logShown = add[add.length - 1].id;
+    if (atBottom) box.scrollTop = box.scrollHeight;
+  }
+
+  // ---------------- banners, win screen, confetti ----------------
+  let bannerT = null;
+  function showBanner(text, cls, ms) {
+    const b = $('banner');
+    b.textContent = text;
+    b.className = 'banner ' + (cls || '');
+    b.hidden = false;
+    b.classList.remove('in'); void b.offsetWidth; b.classList.add('in');
+    clearTimeout(bannerT);
+    return new Promise((r) => { bannerT = setTimeout(() => { b.hidden = true; r(); }, ms); });
+  }
+
+  function showWin(entry, confetti) {
+    const st = app.state;
+    const name = st.players[entry.p].name;
+    const place = E.ORD[entry.place - 1];
+    clearTimeout(bannerT);
+    $('banner').hidden = true;
+    $('winTitle').textContent = entry.place === 1 ? `${name} wins!` : `${name} takes ${place} place!`;
+    $('winPlace').textContent = entry.place === 1 ? '🏆 1st place' : `${place} place`;
+    $('winBox').hidden = false;
+    $('winBox').dataset.place = entry.place;
+    renderWinActs();
+    if (confetti) launchConfetti(entry.place === 1 ? 260 : 120, COLOR_HEX[st.players[entry.p].color][1]);
+  }
+  function renderWinActs() {
+    const st = app.state;
+    $('winActs').innerHTML = st && st.phase === 'over' ? overActionsHTML(st) : '';
+    $('winSub').innerHTML = st && st.phase === 'over' ? standingsText(st) : '';
+  }
+  $('winClose').addEventListener('click', () => { $('winBox').hidden = true; });
+
+  function launchConfetti(n, mainColor) {
+    const cv = $('confetti');
+    const ctx = cv.getContext('2d');
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    cv.width = innerWidth * dpr; cv.height = innerHeight * dpr;
+    cv.hidden = false;
+    const colors = [mainColor, '#ffcf4a', '#ff6b5e', '#8fe3a0', '#a9dcff', '#ffffff'];
+    const parts = Array.from({ length: n }, () => ({
+      x: innerWidth * (0.2 + Math.random() * 0.6), y: innerHeight * 0.35,
+      vx: (Math.random() - 0.5) * 14, vy: -6 - Math.random() * 12,
+      r: 4 + Math.random() * 6, a: Math.random() * 6, va: (Math.random() - 0.5) * 0.4,
+      c: colors[Math.floor(Math.random() * colors.length)],
+    }));
+    const t0 = performance.now();
+    const step = (now) => {
+      const t = now - t0;
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.clearRect(0, 0, innerWidth, innerHeight);
+      for (const q of parts) {
+        q.vy += 0.28; q.vx *= 0.99; q.x += q.vx; q.y += q.vy; q.a += q.va;
+        ctx.save(); ctx.translate(q.x, q.y); ctx.rotate(q.a);
+        ctx.globalAlpha = Math.max(0, 1 - t / 3800);
+        ctx.fillStyle = q.c; ctx.fillRect(-q.r, -q.r / 2, q.r * 2, q.r);
+        ctx.restore();
+      }
+      if (t < 3800) requestAnimationFrame(step); else { ctx.clearRect(0, 0, innerWidth, innerHeight); cv.hidden = true; }
+    };
+    requestAnimationFrame(step);
   }
 
   // ---------------- deck, die and animations ----------------
@@ -420,7 +578,7 @@
   let animGen = 0, animRunning = false;
   const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
-  // Look at log entries we have not shown yet and queue animations for rolls, draws and new rounds.
+  // Look at log entries we have not shown yet and queue animations for them, in order.
   function ingestLog() {
     const st = app.state;
     const L = st.log;
@@ -439,15 +597,26 @@
         clearTimeout(render.dieT);
         render.dieT = setTimeout(() => { d.hidden = true; }, 1800);
       }
+      const bad = [...fresh].reverse().find((l) => l.skip || l.noMove);
+      if (bad) showBanner(bad.t.replace(/^\s*…/, ''), 'bad', 2200);
+      const w = [...fresh].reverse().find((l) => l.win);
+      if (w) showWin(w, false);
       return;
     }
-    let moved = false;
     for (const l of fresh) {
-      if (l.moved) moved = true;
-      const delay = moved ? 500 : 0;
-      if (l.round) { animQ.push({ t: 'shuffle', delay, id: l.id }); moved = false; }
-      if (l.roll) { animQ.push({ t: 'roll', v: l.roll, delay, id: l.id }); moved = false; }
-      if (l.draw) { animQ.push({ t: 'draw', card: l.draw, p: l.p, delay, id: l.id }); moved = false; }
+      if (l.moved && l.anim) {
+        const a = l.anim;
+        if (a.swap) a.swap.forEach((x) => pin(x.p + '-' + x.m));
+        else pin(a.p + '-' + a.m);
+        if (a.killed) pin(a.killed.p + '-' + a.killed.m);
+        animQ.push({ t: 'move', a, id: l.id, p: a.p != null ? a.p : st.current });
+      }
+      if (l.shuffle) animQ.push({ t: 'shuffle', id: l.id });
+      if (l.round && l.deal) animQ.push({ t: 'deal', order: l.deal, id: l.id });
+      if (l.roll) animQ.push({ t: 'roll', v: l.roll, id: l.id });
+      if (l.draw) animQ.push({ t: 'draw', card: l.draw, p: l.p, id: l.id, delay: 150 });
+      if (l.skip || l.noMove) animQ.push({ t: 'notice', text: l.t.replace(/^\s*…/, ''), id: l.id });
+      if (l.win) animQ.push({ t: 'win', entry: l, text: l.t, id: l.id, p: l.p });
     }
     if (animQ.length && !animRunning) runAnims();
   }
@@ -465,6 +634,10 @@
       try {
         if (a.t === 'roll') await rollAnim(a.v);
         else if (a.t === 'draw') await drawAnim(a.card);
+        else if (a.t === 'move') await moveAnim(a.a);
+        else if (a.t === 'deal') await dealAnim(a.order);
+        else if (a.t === 'notice') await showBanner(a.text, 'bad', 1500);
+        else if (a.t === 'win') { showWin(a.entry, true); await wait(1500); if (app.state && app.state.phase === 'play') setTimeout(() => { $('winBox').hidden = true; }, 2500); }
         else await shuffleAnim();
       } catch (e) { console.warn(e); }
     }
@@ -480,6 +653,7 @@
     animRunning = false;
     app.busy = false;
     app.animNow = null;
+    pins.clear();
     document.querySelectorAll('.flycard, .shuf').forEach((n) => n.remove());
     $('dieBox').classList.remove('rolling');
   }
@@ -497,19 +671,75 @@
       do { f = 1 + Math.floor(Math.random() * 6); } while (f === prev || (i === steps.length - 1 && f === v));
       prev = f;
       setDie(f);
-      d.animate([{ transform: 'translate(-50%, -50%) translateY(-6px) rotate(' + (i % 2 ? 6 : -6) + 'deg)' }, { transform: 'translate(-50%, -50%)' }], { duration: steps[i] });
+      d.animate([{ transform: 'translateY(-6px) scale(1.15) rotate(' + (i % 2 ? 8 : -8) + 'deg)' }, { transform: 'scale(1.15)' }], { duration: steps[i] });
       await wait(steps[i]);
     }
     setDie(v);
     d.classList.remove('rolling');
     await d.animate([
-      { transform: 'translate(-50%, -50%) scale(1.7)', boxShadow: '0 0 0 14px rgba(255,207,74,.65)' },
-      { transform: 'translate(-50%, -50%) scale(.92)', offset: .6 },
-      { transform: 'translate(-50%, -50%) scale(1)', boxShadow: '0 6px 20px rgba(0,0,0,.5)' },
+      { transform: 'scale(1.6)', boxShadow: '0 0 0 12px rgba(255,207,74,.65)' },
+      { transform: 'scale(.92)', offset: .6 },
+      { transform: 'scale(1)', boxShadow: '0 6px 20px rgba(0,0,0,.5)' },
     ], { duration: 420, easing: 'ease-out' }).finished;
     await wait(450);
     const st = app.state;
     if (!(st && st.pending && st.pending.type === 'dice')) render.dieT = setTimeout(() => { d.hidden = true; }, 900);
+  }
+
+  // Marbles hop spot by spot along the route they take (through the middle too).
+  async function moveAnim(a) {
+    if (a.swap) {
+      const [A, B] = a.swap;
+      const gA = marbleEls.get(A.p + '-' + A.m), gB = marbleEls.get(B.p + '-' + B.m);
+      const pa = gA._xy, pb = gB._xy;
+      await Promise.all([glide(gA, pb, 450, true), glide(gB, pa, 450, true)]);
+      unpin(A.p + '-' + A.m); unpin(B.p + '-' + B.m);
+      return;
+    }
+    const id = a.p + '-' + a.m;
+    const g = marbleEls.get(id);
+    for (const loc of a.path || []) {
+      const xy = locXY(a.p, loc, 0);
+      const d = Math.hypot(xy[0] - g._xy[0], xy[1] - g._xy[1]);
+      await glide(g, xy, Math.max(130, Math.min(420, d * 3.2)), true);
+    }
+    unpin(id);
+    if (a.killed) {
+      unpin(a.killed.p + '-' + a.killed.m);
+      drawMarbles();
+      await wait(340);
+    }
+  }
+
+  function boardToWrap(x, y, wrap) {
+    const r = rectIn($('board'), wrap);
+    return [r.x + ((x + 470) / 940) * r.w, r.y + ((y + 470) / 940) * r.h];
+  }
+  // Each round: cards fly from the deck to every player, one at a time around the table.
+  async function dealAnim(order) {
+    const st = app.state;
+    const wrap = document.querySelector('.board-wrap');
+    const r = rectIn($('deck').querySelector('.stack'), wrap);
+    const flights = [];
+    let k = 0;
+    for (let round = 0; round < 4; round++) {
+      for (const p of order) {
+        const [tx, ty] = boardToWrap(...homeXY(st.players[p].seat, 2.5), wrap);
+        const c = document.createElement('div');
+        c.className = 'flycard';
+        c.style.cssText = `left:${r.x}px;top:${r.y}px;width:${r.w}px;height:${r.h}px;opacity:0`;
+        c.innerHTML = '<div class="mcard back"></div>';
+        wrap.appendChild(c);
+        const dx = tx - (r.x + r.w / 2), dy = ty - (r.y + r.h / 2);
+        flights.push(c.animate([
+          { transform: 'translate(0,0) scale(.8) rotate(0)', opacity: 1 },
+          { transform: `translate(${dx}px, ${dy}px) scale(.55) rotate(${200 + k * 13}deg)`, opacity: 1, offset: .85 },
+          { transform: `translate(${dx}px, ${dy}px) scale(.4) rotate(${220 + k * 13}deg)`, opacity: 0 },
+        ], { duration: 420, delay: k * 55, easing: 'ease-out', fill: 'forwards' }).finished.then(() => c.remove()));
+        k++;
+      }
+    }
+    await Promise.all(flights);
   }
 
   function rectIn(node, wrap) {
@@ -587,20 +817,54 @@
     const c = e.target.closest('.pcard.playable');
     if (!c || app.busy) return;
     const card = c.dataset.card;
-    app.sel = { card: app.sel.card === card ? null : card, kind: null, pick: null };
+    app.sel = { card: app.sel.card === card ? null : card, kind: null, pick: null, manual: false };
     // a card whose only option is rolling the die: show the button rather than auto-rolling
     render();
   });
   $('hand').addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.target.click(); } });
+  function onOverAction(act) {
+    const st = app.state;
+    if (!st || st.phase !== 'over') return;
+    if (act === 'continue') {
+      $('winBox').hidden = true;
+      if (app.mode === 'client') return send(app.conn, { t: 'vote', token: myToken });
+      if (app.mode === 'local') {
+        let ns = st;
+        for (const q of st.players.map((_, i) => i).filter((i) => !(st.places || []).includes(i))) ns = E.voteContinue(ns, q);
+        app.state = ns;
+      } else app.state = E.voteContinue(st, app.me);
+      return afterStateChange();
+    }
+    if (app.mode !== 'host' && app.mode !== 'local') return;
+    const players = st.players.map((p) => ({ token: p.token, name: p.name, seat: p.seat, wins: p.wins || 0 }));
+    $('winBox').hidden = true;
+    if (act === 'again') {
+      app.lobby = players.map((p) => Object.assign({}, app.lobby.find((l) => l.token === p.token) || {}, p));
+      app.state = E.newGame(players);
+      app.seenLog = 0;
+      app.sel = { card: null, kind: null, pick: null };
+      return afterStateChange();
+    }
+    if (act === 'lobby') {
+      app.lobby = players;
+      app.state = null;
+      if (app.mode === 'local') store.del('marbles.local');
+      show('lobby');
+      if (app.mode === 'host') hostBroadcast();
+      renderLobby();
+    }
+  }
+  $('winActs').addEventListener('click', (e) => { const b = e.target.closest('button[data-act]'); if (b) onOverAction(b.dataset.act); });
   $('actions').addEventListener('click', (e) => {
     const b = e.target.closest('button');
     if (!b) return;
+    if (b.dataset.act) return onOverAction(b.dataset.act);
     const k = b.dataset.kind;
     const pool = myLegal().filter((mv) => (app.sel.card ? mv.card === app.sel.card : true) && kindKey(mv) === k);
     if (pool.length && pool[0].kind === 'roll') return play(pool[0].key);
     app.sel.kind = k;
     app.sel.pick = null;
-    if (pool.length === 1 && pool[0].kind === 'out') return play(pool[0].key);
+    app.sel.manual = false;
     render();
   });
 
@@ -610,7 +874,7 @@
 
   function hostSave() {
     if (app.mode !== 'host') return;
-    store.set('marbles.host', { code: app.code, lobby: app.lobby.map(({ token, name, seat }) => ({ token, name, seat })), state: app.state, at: Date.now() });
+    store.set('marbles.host', { code: app.code, lobby: app.lobby.map(({ token, name, seat, wins }) => ({ token, name, seat, wins })), state: app.state, at: Date.now() });
   }
 
   function hostBroadcast() {
@@ -624,7 +888,7 @@
         red.players = red.players.map(({ token: t, ...rest }) => rest);
         send(conn, { t: 'state', state: red, me: idx });
       } else {
-        send(conn, { t: 'lobby', lobby: app.lobby.map(({ name, seat, token: t }) => ({ name, seat, online: t === myToken || app.conns.has(t), you: t === token })) });
+        send(conn, { t: 'lobby', lobby: app.lobby.map(({ name, seat, wins, token: t }) => ({ name, seat, wins, online: t === myToken || app.conns.has(t), you: t === token })) });
       }
     }
     hostSave();
@@ -668,6 +932,7 @@
     if (app.state) { hostBroadcast(); render(); } else { hostBroadcast(); renderLobby(); }
   }
 
+  const nameTaken = (name, token) => app.lobby.some((p) => p.token !== token && p.name.trim().toLowerCase() === name.trim().toLowerCase());
   function hostHandle(conn, msg) {
     if (!msg || typeof msg !== 'object') return;
     const token = String(msg.token || '');
@@ -678,11 +943,12 @@
       if (!entry) {
         if (app.state) { send(conn, { t: 'error', msg: 'That game has already started.' }); return; }
         if (app.lobby.length >= 6) { send(conn, { t: 'error', msg: 'That game is full.' }); return; }
+        if (nameTaken(name, token)) { send(conn, { t: 'error', msg: `Someone in this game is already called ${name}. Change your name and press Join again.` }); return; }
         const used = new Set(app.lobby.map((p) => p.seat));
         const seat = [0, 3, 1, 4, 2, 5].find((s) => !used.has(s));
         entry = { token, name, seat };
         app.lobby.push(entry);
-      } else if (!app.state) entry.name = name;
+      } else if (!app.state && !nameTaken(name, token)) entry.name = name;
       app.conns.set(token, conn);
       refreshHost();
       return;
@@ -693,6 +959,9 @@
       const s = +msg.seat;
       if (s >= 0 && s < 6 && !app.lobby.some((p) => p.seat === s)) entry.seat = s;
       refreshHost();
+    } else if (msg.t === 'vote' && app.state) {
+      const idx = app.state.players.findIndex((pl) => pl.token === token);
+      if (idx >= 0) { app.state = E.voteContinue(app.state, idx); afterStateChange(); }
     } else if (msg.t === 'move' && app.state) {
       const idx = app.state.players.findIndex((pl) => pl.token === token);
       if (idx !== app.state.current) return;
@@ -747,14 +1016,19 @@
   function clientHandle(msg) {
     if (!msg || typeof msg !== 'object') return;
     if (msg.t === 'lobby') {
+      stopAnims();
+      $('winBox').hidden = true;
       app.state = null;
       app.lobby = Array.isArray(msg.lobby) ? msg.lobby : [];
       show('lobby');
       renderLobby();
     } else if (msg.t === 'state') {
-      const fresh = !app.state;
+      if (app.state && msg.state.phase === 'over') setTimeout(renderWinActs, 0);
+      const fresh = !app.state || app.state.gameId !== msg.state.gameId;
+      if (fresh && app.state) { stopAnims(); $('winBox').hidden = true; }
       app.state = msg.state;
       app.me = msg.me;
+      if (!$('winBox').hidden) setTimeout(renderWinActs, 0);
       // A brand-new game shows its opening shuffle; joining or reconnecting mid-game skips old events.
       if (fresh) app.seenLog = msg.state.round === 1 && !msg.state.lastMove ? 0 : -1;
       app.sel = { card: null, kind: null, pick: null };
@@ -774,6 +1048,7 @@
     if (app.mode === 'local') store.set('marbles.local', { state: app.state });
     show('game');
     render();
+    if (!$('winBox').hidden) renderWinActs();
   }
 
   // ---------------- lobby ----------------
@@ -797,7 +1072,7 @@
         return `<button class="seat" data-seat="${s}" aria-pressed="${meHere}" ${owner && !meHere ? 'disabled' : ''} style="background:radial-gradient(circle at 35% 30%, ${COLOR_HEX[c][0]}, ${COLOR_HEX[c][1]} 50%, ${COLOR_HEX[c][2]})" aria-label="${COLOR_NAME[c]}">${COLOR_NAME[c]}</button>`;
       }).join('');
     const sorted = app.lobby.slice().sort((a, b) => a.seat - b.seat);
-    $('lobbyList').innerHTML = sorted.map((p) => `<li class="${p.online === false ? 'off' : ''}"><span class="dot" style="background:${COLOR_HEX[E.COLORS[p.seat]][1]}"></span>${esc(p.name)}${(isHost ? p.token === myToken : p.you) ? ' (you)' : ''}<span class="meta">${COLOR_NAME[E.COLORS[p.seat]]}</span>${isLocal ? `<button class="ghost rm" data-rm="${esc(p.token)}" aria-label="Remove ${esc(p.name)}">✕</button>` : ''}</li>`).join('');
+    $('lobbyList').innerHTML = sorted.map((p) => `<li class="${p.online === false ? 'off' : ''}"><span class="dot" style="background:${COLOR_HEX[E.COLORS[p.seat]][1]}"></span>${esc(p.name)}${winsBadge(p.wins)}${(isHost ? p.token === myToken : p.you) ? ' (you)' : ''}<span class="meta">${COLOR_NAME[E.COLORS[p.seat]]}</span>${isLocal ? `<button class="ghost rm" data-rm="${esc(p.token)}" aria-label="Remove ${esc(p.name)}">✕</button>` : ''}</li>`).join('');
     $('lobbyList').querySelectorAll('.rm').forEach((b) => b.addEventListener('click', () => {
       app.lobby = app.lobby.filter((p) => p.token !== b.dataset.rm);
       renderLobby();
@@ -823,6 +1098,8 @@
   $('localAddBtn').addEventListener('click', () => {
     const name = ($('localName').value || '').trim().slice(0, 16) || `Player ${app.lobby.length + 1}`;
     if (app.lobby.length >= 6) return;
+    if (nameTaken(name, null)) { $('lobbyMsg').textContent = `There's already a player called ${name}. Pick a different name.`; return; }
+    $('lobbyMsg').textContent = '';
     const used = new Set(app.lobby.map((p) => p.seat));
     const seat = app.localSeat != null && !used.has(app.localSeat) ? app.localSeat : nextFreeSeat();
     app.lobby.push({ token: 'local' + seat, name, seat });
@@ -839,7 +1116,7 @@
 
   $('startGameBtn').addEventListener('click', () => {
     if (app.lobby.length < 2) return;
-    app.state = E.newGame(app.lobby.map((p) => ({ name: p.name, seat: p.seat, token: p.token })));
+    app.state = E.newGame(app.lobby.map((p) => ({ name: p.name, seat: p.seat, token: p.token, wins: p.wins || 0 })));
     app.seenLog = 0;
     afterStateChange();
   });
@@ -905,6 +1182,9 @@
   function reset() {
     stopAnims();
     if (app.peer) { try { app.peer.destroy(); } catch { /* ignore */ } }
+    $('winBox').hidden = true;
+    $('banner').hidden = true;
+    document.title = 'Marbles';
     Object.assign(app, { mode: null, code: null, peer: null, conn: null, conns: new Map(), lobby: [], state: null, me: -1, sel: { card: null, kind: null, pick: null }, seenLog: 0, localSeat: null });
     drawnRot = null;
   }
@@ -963,6 +1243,7 @@
       <li>With a 2 you move first, then draw the extra card. If that card has no valid move, it is discarded.</li>
       <li>A skipped player keeps their cards and can play later in the round if a move opens up. When nobody can move, the round ends.</li>
       <li>The dealer moves one seat clockwise each round, and the player after the dealer starts.</li>
+      <li>The first player to get all four marbles home wins. With 3 or more players, everyone else can agree to keep playing for 2nd place, 3rd place and so on.</li>
     </ul>`;
   $('rulesBtn').addEventListener('click', () => $('rules').showModal());
 
