@@ -225,3 +225,9 @@ nav { flex-wrap: wrap; justify-content: flex-end; }
 #confetti { position: fixed; inset: 0; width: 100vw; height: 100vh; pointer-events: none; z-index: 70; }
 .wins { font-size: 14px; }
 .place { color: var(--accent); }
+
+/* preview on a spot that already has a marble: ring only, then a solid ring + arrow once tapped */
+.target.occ .selring { stroke: #d9d9d9; }
+.target.armed .selring { stroke: var(--accent); stroke-dasharray: none; stroke-width: 6; animation: none; }
+.target.armed .selring-bg { stroke-width: 10; }
+.target.armed .pointer { display: block; fill: var(--accent); stroke: rgba(0,0,0,.75); stroke-width: 3; stroke-linejoin: round; animation: bob .7s ease-in-out infinite alternate; }

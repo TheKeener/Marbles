@@ -3,6 +3,8 @@
   const E = window.MarblesEngine;
   const $ = (id) => document.getElementById(id);
   const PREFIX = 'cousins-marbles-v1-';
+  // Bump with every release so a host and players on different cached versions get told to refresh.
+  const APP_VERSION = 3;
   // Optional: ?peer=host:port uses a self-run PeerJS server instead of the free public one (for testing).
   const PEER_OPTS = (() => {
     const q = new URLSearchParams(location.search).get('peer');
@@ -287,13 +289,25 @@
     const st = app.state;
     const loc = st.marbles[p][m];
     const hit = targets.find((t) => E.locKey(t.loc) === E.locKey(loc) && (loc.t !== 'fin' || t.p === p) && loc.t !== 'home');
-    if (hit) return play(hit.mv.key);
+    if (hit) return tapTarget(hit.mv.key, true);
     if (srcs.has(id)) {
       // picking a marble only previews where it can go; tapping a preview confirms the move
       app.sel.pick = app.sel.pick === id ? null : id;
       app.sel.manual = true;
+      app.sel.armed = null;
       render();
     }
+  }
+
+  // A preview on an empty spot moves on the first tap. A preview on a spot with a marble in it
+  // (a Jack swap, or landing on someone) is marked first and needs a second tap or Confirm.
+  function tapTarget(key, occupied) {
+    if (occupied && app.sel.armed !== key) { app.sel.armed = key; return render(); }
+    play(key);
+  }
+  function occupiedLoc(loc) {
+    if (loc.t !== 'track' && loc.t !== 'center') return false;
+    return app.state.marbles.some((ms) => ms.some((l) => E.sameLoc(l, loc)));
   }
 
   function play(key) {
@@ -353,6 +367,7 @@
       else if (pend.type === 'bonus') status = `${who}: you drew ${E.cardLabel(pend.card)}`, sub = 'You must play it now.';
       else if (pend.type === 'split') status = `${who}: ${pend.remaining} spaces of your 7 left`, sub = 'Pick a different marble for each part.';
       if (!pend && app.sel.card) sub = 'Now pick a marble, then where it goes.';
+      if (app.sel.armed) sub = 'Tap the marked marble again, or press Confirm.';
     } else {
       status = `Waiting for ${esc(cur.name)}`;
       if (pend && pend.type === 'dice') sub = `${esc(cur.name)} rolled a ${pend.value}`;
@@ -368,7 +383,7 @@
     const hand = handOwner >= 0 ? st.hands[handOwner] : [];
     const playable = new Set(L.filter((mv) => mv.src === 'hand').map((mv) => mv.card));
     let handHTML = hand.map((c) => cardHTML(c, (isMyTurn() && !pend ? (playable.has(c) ? 'playable' : 'dead') : '') + (app.sel.card === c && !pend ? ' sel' : ''))).join('');
-    if (pend && pend.type === 'bonus' && !busy) handHTML = `<div>${cardHTML(pend.card, 'sel')}</div>` + handHTML;
+    if (pend && pend.type === 'bonus' && !busy && handOwner === st.current) handHTML = `<div>${cardHTML(pend.card, 'sel')}</div>` + handHTML;
     $('hand').innerHTML = handHTML || '<span class="hint">No cards left this round.</span>';
 
     // action buttons
@@ -383,6 +398,8 @@
       if (kinds.length > 1 || (kinds.length === 1 && kinds[0].mv.kind === 'roll')) {
         for (const k of kinds) acts.push(`<button data-kind="${k.k}" class="${app.sel.kind === k.k ? '' : 'ghost'}">${k.label}</button>`);
       }
+      if (app.sel.armed && L.some((mv) => mv.key === app.sel.armed)) acts.push('<button data-confirm="1">Confirm</button>');
+      else app.sel.armed = null;
     }
     $('actions').innerHTML = acts.join('');
 
@@ -401,17 +418,25 @@
       g.classList.toggle('picked', app.sel.pick === id);
       g.classList.toggle('dim', !!app.sel.pick && app.sel.pick !== id);
     }
+    // marbles sitting on a preview spot are marked by the preview itself
+    for (const t of targets) {
+      if (!occupiedLoc(t.loc)) continue;
+      st.marbles.forEach((ms, q) => ms.forEach((l, m) => { if (E.sameLoc(l, t.loc)) { const g = marbleEls.get(q + '-' + m); g.classList.remove('dim', 'src'); } }));
+    }
     const seen = new Set();
     for (const t of targets) {
       const k = E.locKey(t.loc) + (t.loc.t === 'fin' ? t.p : '');
       if (seen.has(k)) continue;
       seen.add(k);
       const [x, y] = locXY(t.p, t.loc, 0);
-      const g = el('g', { class: 'target', transform: `translate(${x} ${y})` }, layers.targets);
+      const occ = occupiedLoc(t.loc);
+      const armed = occ && app.sel.armed === t.mv.key;
+      const g = el('g', { class: `target${occ ? ' occ' : ''}${armed ? ' armed' : ''}`, transform: `translate(${x} ${y})` }, layers.targets);
       el('circle', { r: 24, class: 'hit' }, g);
-      el('circle', { r: 15, class: 'ghost', fill: `url(#mg-${t.ghost || cur.color})` }, g);
+      // no see-through copy on top of another marble: the colors would mix (red over blue looks purple)
+      if (!occ) el('circle', { r: 15, class: 'ghost', fill: `url(#mg-${t.ghost || cur.color})` }, g);
       addSelMarker(g);
-      g.addEventListener('click', () => play(t.mv.key));
+      g.addEventListener('click', () => tapTarget(t.mv.key, occ));
     }
 
     // players
@@ -428,7 +453,8 @@
     // deck and discard
     renderPiles();
     // die: stays up while a rolled number is waiting to be used
-    if (!busy && pend && pend.type === 'dice') { const d = $('dieBox'); d.hidden = false; setDie(pend.value); clearTimeout(render.dieT); }
+    if (!busy && pend && pend.type === 'dice') { const d = $('dieBox'); d.hidden = false; setDie(pend.value); clearTimeout(render.dieT); render.dieHold = false; }
+    else if (!busy && !render.dieHold) $('dieBox').hidden = true;
 
     // a banner when the turn comes to you (or, on one device, to the next player)
     const turnKey = st.phase === 'play' ? `${st.gameId}:${st.round}:${st.current}:${st.log.length && st.log[st.log.length - 1].id}` : '';
@@ -595,7 +621,8 @@
         d.hidden = false; setDie(r.roll);
         d.classList.remove('pop'); void d.offsetWidth; d.classList.add('pop');
         clearTimeout(render.dieT);
-        render.dieT = setTimeout(() => { d.hidden = true; }, 1800);
+        render.dieHold = true;
+        render.dieT = setTimeout(() => { d.hidden = true; render.dieHold = false; }, 1800);
       }
       const bad = [...fresh].reverse().find((l) => l.skip || l.noMove);
       if (bad) showBanner(bad.t.replace(/^\s*…/, ''), 'bad', 2200);
@@ -656,6 +683,9 @@
     pins.clear();
     document.querySelectorAll('.flycard, .shuf').forEach((n) => n.remove());
     $('dieBox').classList.remove('rolling');
+    $('dieBox').hidden = true;
+    clearTimeout(render.dieT);
+    render.dieHold = false;
   }
 
   // Party-game style roll: the number flickers fast, slows down, then lands with a bounce.
@@ -683,7 +713,10 @@
     ], { duration: 420, easing: 'ease-out' }).finished;
     await wait(450);
     const st = app.state;
-    if (!(st && st.pending && st.pending.type === 'dice')) render.dieT = setTimeout(() => { d.hidden = true; }, 900);
+    if (!(st && st.pending && st.pending.type === 'dice')) {
+      render.dieHold = true;
+      render.dieT = setTimeout(() => { d.hidden = true; render.dieHold = false; }, 900);
+    }
   }
 
   // Marbles hop spot by spot along the route they take (through the middle too).
@@ -859,12 +892,14 @@
     const b = e.target.closest('button');
     if (!b) return;
     if (b.dataset.act) return onOverAction(b.dataset.act);
+    if (b.dataset.confirm) return app.sel.armed && play(app.sel.armed);
     const k = b.dataset.kind;
     const pool = myLegal().filter((mv) => (app.sel.card ? mv.card === app.sel.card : true) && kindKey(mv) === k);
     if (pool.length && pool[0].kind === 'roll') return play(pool[0].key);
     app.sel.kind = k;
     app.sel.pick = null;
     app.sel.manual = false;
+    app.sel.armed = null;
     render();
   });
 
@@ -886,7 +921,7 @@
         const idx = app.state.players.findIndex((pl) => pl.token === token);
         const red = E.redact(app.state, idx);
         red.players = red.players.map(({ token: t, ...rest }) => rest);
-        send(conn, { t: 'state', state: red, me: idx });
+        send(conn, { t: 'state', state: red, me: idx, v: APP_VERSION });
       } else {
         send(conn, { t: 'lobby', lobby: app.lobby.map(({ name, seat, wins, token: t }) => ({ name, seat, wins, online: t === myToken || app.conns.has(t), you: t === token })) });
       }
@@ -938,6 +973,10 @@
     const token = String(msg.token || '');
     if (msg.t === 'hello') {
       if (!token) return;
+      if (msg.v !== APP_VERSION) {
+        send(conn, { t: 'error', msg: 'You and the host have different versions of the game. Both of you refresh the page (Ctrl+Shift+R, or pull down to reload on a phone) and join again.' });
+        return;
+      }
       const name = String(msg.name || 'Player').slice(0, 16);
       let entry = app.lobby.find((p) => p.token === token);
       if (!entry) {
@@ -978,7 +1017,7 @@
     const go = () => {
       const conn = app.peer.connect(PREFIX + code, { reliable: true });
       app.conn = conn;
-      conn.on('open', () => { send(conn, { t: 'hello', token: myToken, name: myName() }); $('startMsg').textContent = ''; $('lobbyMsg').textContent = ''; });
+      conn.on('open', () => { send(conn, { t: 'hello', token: myToken, name: myName(), v: APP_VERSION }); $('startMsg').textContent = ''; $('lobbyMsg').textContent = ''; });
       conn.on('data', (msg) => clientHandle(msg));
       conn.on('close', () => {
         if (app.mode !== 'client') return;
@@ -1023,6 +1062,10 @@
       show('lobby');
       renderLobby();
     } else if (msg.t === 'state') {
+      if (msg.v !== APP_VERSION && !app.warnedVersion) {
+        app.warnedVersion = true;
+        toast('The host has a different version of the game. Ask them to refresh the page, then rejoin.');
+      }
       if (app.state && msg.state.phase === 'over') setTimeout(renderWinActs, 0);
       const fresh = !app.state || app.state.gameId !== msg.state.gameId;
       if (fresh && app.state) { stopAnims(); $('winBox').hidden = true; }
@@ -1246,6 +1289,13 @@
       <li>The first player to get all four marbles home wins. With 3 or more players, everyone else can agree to keep playing for 2nd place, 3rd place and so on.</li>
     </ul>`;
   $('rulesBtn').addEventListener('click', () => $('rules').showModal());
+  // clicking the dark area outside a popup closes it
+  for (const id of ['rules', 'toast']) {
+    $(id).addEventListener('click', (e) => {
+      const r = e.currentTarget.getBoundingClientRect();
+      if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) e.currentTarget.close();
+    });
+  }
 
   // ---------------- boot ----------------
   show('start');
