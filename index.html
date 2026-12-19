@@ -1,0 +1,94 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Marbles</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 32 32%22%3E%3Ccircle cx=%2216%22 cy=%2216%22 r=%2214%22 fill=%22%23d22%22/%3E%3Ccircle cx=%2211%22 cy=%2211%22 r=%224%22 fill=%22%23fff%22 opacity=%22.7%22/%3E%3C/svg%3E">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Baloo+2:wght@500;700;800&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <h1>Marbles</h1>
+  <nav>
+    <button id="rulesBtn" class="ghost">Rules</button>
+    <button id="leaveBtn" class="ghost" hidden>Leave game</button>
+  </nav>
+</header>
+
+<!-- Start screen -->
+<section id="start" class="screen">
+  <div class="card intro">
+    <h2>Play marbles with your cousins</h2>
+    <p>One person starts a game and shares the room code. Everyone else joins with that code. Nobody needs an account.</p>
+    <label for="nameIn">Your name</label>
+    <input id="nameIn" maxlength="16" autocomplete="nickname" placeholder="e.g. Matthew">
+    <div class="row">
+      <button id="hostBtn">Start a new game</button>
+    </div>
+    <div class="or">or join one</div>
+    <div class="row">
+      <input id="codeIn" maxlength="6" placeholder="Room code" autocapitalize="characters" autocomplete="off">
+      <button id="joinBtn">Join</button>
+    </div>
+    <div class="row">
+      <button id="localBtn" class="ghost">Play on this device only</button>
+      <button id="resumeBtn" class="ghost" hidden>Resume my last hosted game</button>
+    </div>
+    <p id="startMsg" class="msg" role="status"></p>
+  </div>
+</section>
+
+<!-- Lobby -->
+<section id="lobby" class="screen" hidden>
+  <div class="card">
+    <h2 id="lobbyTitle">Waiting for players</h2>
+    <p id="codeLine" class="code-line"></p>
+    <p class="hint" id="lobbyHint"></p>
+    <h3>Pick your color</h3>
+    <div id="seatPick" class="seats"></div>
+    <h3>Players</h3>
+    <ul id="lobbyList" class="plist"></ul>
+    <div id="localAdd" class="row" hidden>
+      <input id="localName" maxlength="16" placeholder="Player name">
+      <button id="localAddBtn">Add player</button>
+    </div>
+    <div class="row">
+      <button id="startGameBtn" hidden>Start the game</button>
+    </div>
+    <p id="lobbyMsg" class="msg" role="status"></p>
+  </div>
+</section>
+
+<!-- Game -->
+<section id="game" class="screen" hidden>
+  <div class="table">
+    <div class="board-wrap">
+      <svg id="board" viewBox="-470 -470 940 940" aria-label="Marbles board"></svg>
+      <div id="dieBox" class="die" hidden></div>
+    </div>
+    <aside class="side">
+      <div id="status" class="status"></div>
+      <div id="actions" class="actions"></div>
+      <div id="hand" class="hand"></div>
+      <ul id="players" class="plist"></ul>
+      <ol id="log" class="log"></ol>
+    </aside>
+  </div>
+</section>
+
+<dialog id="rules">
+  <form method="dialog"><button class="ghost close">Close</button></form>
+  <div id="rulesBody"></div>
+</dialog>
+
+<dialog id="toast"><p id="toastText"></p><form method="dialog"><button>OK</button></form></dialog>
+
+<script src="peerjs.min.js"></script>
+<script src="engine.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

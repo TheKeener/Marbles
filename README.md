@@ -1,0 +1,7 @@
+# Marbles
+
+An online multiplayer version of the marbles board game invented by Matthew and his cousins.
+
+Play it at https://thekeener.github.io/Marbles/
+
+Plain HTML and JavaScript, no build step. Multiplayer runs browser-to-browser through PeerJS; one player hosts a room and shares the 4-letter code.
