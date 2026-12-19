@@ -161,12 +161,41 @@
     });
   }
 
+  // Backward moves work like forward ones: you can't hop your own marbles, and a 4 that reaches an
+  // inner corner with 1 to spare goes into the middle, or with 2 to spare passes through it to any
+  // inner corner. A 4 never goes into a finish.
   function backwardDests(state, p, from, n) {
-    if (from.t !== 'track') return [];
+    if (from.t !== 'track' || n <= 0) return [];
+    const start = from.i;
+    const out = [];
+    let blockedAt = Infinity;
     for (let s = 1; s <= n; s++) {
-      if (ownAt(state, p, { t: 'track', i: mod(from.i - s, TRACK) })) return [];
+      if (ownAt(state, p, { t: 'track', i: mod(start - s, TRACK) })) { blockedAt = s; break; }
     }
-    return [{ to: { t: 'track', i: mod(from.i - n, TRACK) }, via: 'back' }];
+    const clear = (s) => s < blockedAt;
+    if (clear(n)) out.push({ to: { t: 'track', i: mod(start - n, TRACK) }, via: 'back' });
+    const centerLoc = { t: 'center' };
+    for (let s = 0; s < n; s++) {
+      const c = mod(start - s, TRACK);
+      if (!isCorner(c)) continue;
+      if (s > 0 && !clear(s)) break;
+      if (ownAt(state, p, centerLoc)) continue;
+      const r = n - s;
+      if (r === 1) out.push({ to: centerLoc, via: 'center' });
+      else if (r === 2) {
+        for (const c2 of CORNERS) {
+          const to = { t: 'track', i: c2 };
+          if (!ownAt(state, p, to)) out.push({ to, via: 'through' });
+        }
+      }
+    }
+    const seen = new Set();
+    return out.filter((d) => {
+      const k = locKey(d.to);
+      if (seen.has(k)) return false;
+      seen.add(k);
+      return true;
+    });
   }
 
   // ---------- legal moves ----------
@@ -196,7 +225,7 @@
   function backMoves(state, p, n) {
     const res = [];
     state.marbles[p].forEach((loc, m) => {
-      for (const d of backwardDests(state, p, loc, n)) res.push({ kind: 'back', n, m, from: loc, to: d.to, via: 'back' });
+      for (const d of backwardDests(state, p, loc, n)) res.push({ kind: 'back', n, m, from: loc, to: d.to, via: d.via });
     });
     return res;
   }
@@ -366,7 +395,7 @@
     switch (mv.kind) {
       case 'out': return `${who} brought a marble out${cardTxt ? ' with ' + cardTxt : ''}`;
       case 'move': return `${who} moved ${mv.n}${mv.via === 'center' && mv.to.t === 'center' ? ' into the middle' : mv.via === 'through' ? ' through the middle' : mv.to.t === 'fin' ? ' into their finish' : ''}${cardTxt && mv.src !== 'dice' ? ' with ' + cardTxt : ''}`;
-      case 'back': return `${who} moved back 4 with ${cardTxt}`;
+      case 'back': return `${who} moved back 4${mv.via === 'center' ? ' into the middle' : mv.via === 'through' ? ' through the middle' : ''} with ${cardTxt}`;
       case 'split': return `${who} moved ${mv.n} (split 7)`;
       case 'swap': return `${who} swapped ${nameOf(state, mv.a.p)}'s and ${nameOf(state, mv.b.p)}'s marbles with ${cardTxt}`;
       case 'joker': return `${who} replaced ${nameOf(state, mv.other.p)}'s marble with the Joker`;
@@ -442,7 +471,7 @@
 
     if (mv.kind === 'split') {
       applyRaw(state, p, mv);
-      log(state, describe(state, p, mv));
+      log(state, describe(state, p, mv), { moved: true });
       noteKill(state);
       if (checkWin(state, p)) return state;
       const prev = state.pending && state.pending.type === 'split' ? state.pending : { remaining: 7, used: [], card: mv.card };
@@ -457,7 +486,7 @@
     }
 
     applyRaw(state, p, mv);
-    log(state, describe(state, p, mv));
+    log(state, describe(state, p, mv), { moved: true });
     noteKill(state);
     if (checkWin(state, p)) return state;
 
@@ -474,10 +503,10 @@
     if (mv.bonus) {
       const c = drawCard(state, rng);
       if (c) {
-        log(state, `${nameOf(state, p)} drew ${cardLabel(c)} and must play it`);
+        log(state, `${nameOf(state, p)} drew ${cardLabel(c)} and must play it`, { draw: c, p });
         state.pending = { type: 'bonus', card: c };
         if (legalMoves(state).length === 0) {
-          log(state, `  …but it has no valid move`);
+          log(state, `  …but it has no valid move, so it is discarded`);
           state.discard.push(c);
           state.pending = null;
           return endTurn(state, rng);
