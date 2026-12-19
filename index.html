@@ -14,6 +14,7 @@
 <header>
   <h1>Marbles</h1>
   <nav>
+    <button id="animBtn" class="ghost" aria-pressed="true"><span class="lg">Animations</span><span class="sm">Anim.</span> <b>on</b></button>
     <button id="rulesBtn" class="ghost">Rules</button>
     <button id="leaveBtn" class="ghost" hidden>Leave game</button>
   </nav>
@@ -69,6 +70,8 @@
     <div class="board-wrap">
       <svg id="board" viewBox="-470 -470 940 940" aria-label="Marbles board"></svg>
       <div id="dieBox" class="die" hidden></div>
+      <div id="deck" class="pile deck" aria-label="Deck"><div class="stack"></div><span class="count" id="deckCount"></span></div>
+      <div id="discard" class="pile discard" aria-label="Discard pile"></div>
     </div>
     <aside class="side">
       <div id="status" class="status"></div>

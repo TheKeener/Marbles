@@ -42,8 +42,13 @@
     state: null,         // game state (full on host/local, redacted on client)
     me: -1,              // my player index in the game
     sel: { card: null, kind: null, pick: null },
-    seenLog: 0,
+    seenLog: 0,          // id of the newest log entry already shown; -1 = skip what is already in the log
+    busy: false,         // an animation is playing; moves wait until it ends
+    animNow: null,
+    localSeat: null,     // local setup: color picked for the next player
   };
+  const settings = { anim: store.get('marbles.anim') };
+  if (typeof settings.anim !== 'boolean') settings.anim = !matchMedia('(prefers-reduced-motion: reduce)').matches;
 
   function show(screen) {
     for (const s of ['start', 'lobby', 'game']) $(s).hidden = s !== screen;
@@ -146,6 +151,13 @@
     drawnPlayers = null;
   }
 
+  // The "you can pick this" marker: a dashed gold ring on a dark outline, so it reads on every marble color.
+  function addSelMarker(g) {
+    el('circle', { r: 22, class: 'selring-bg' }, g);
+    el('circle', { r: 22, class: 'selring' }, g);
+    const ptr = el('g', { class: 'pointer' }, g);
+    el('path', { d: 'M-10 -44 L10 -44 L0 -29 Z' }, ptr);
+  }
   const marbleEls = new Map();
   function drawMarbles() {
     const st = app.state;
@@ -159,6 +171,7 @@
           g = el('g', { class: 'marble' }, layers.marbles);
           el('circle', { r: 20, fill: 'transparent' }, g);
           el('circle', { r: 15, class: 'body', fill: 'url(#mg-' + st.players[p].color + ')', stroke: 'rgba(0,0,0,.55)', 'stroke-width': 1.5 }, g);
+          addSelMarker(g);
           g.addEventListener('click', () => onMarbleClick(p, m));
           marbleEls.set(id, g);
         }
@@ -171,7 +184,7 @@
   // ---------------- move selection ----------------
   const KIND_LABEL = (mv) => ({
     out: 'Get a marble out', move: `Move ${mv.n}`, back: 'Move back 4', split: 'Split the 7', swap: 'Swap two marbles',
-    joker: "Replace someone's marble", roll: 'Roll the die',
+    joker: "Replace someone's marble", roll: 'Roll',
   }[mv.kind]);
   const kindKey = (mv) => mv.kind + (mv.n && mv.kind !== 'split' && mv.src !== 'dice' ? mv.n : '');
 
@@ -181,7 +194,7 @@
     return app.mode === 'local' || st.current === app.me;
   }
   function myLegal() {
-    if (!isMyTurn()) return [];
+    if (!isMyTurn() || app.busy) return [];
     return E.legalMoves(app.mode === 'client' ? clientView() : app.state);
   }
   // The client has a redacted state; legal moves only need the current player's own hand,
@@ -214,24 +227,25 @@
     const srcs = new Set(), targets = [];
     if (!C.length) return { srcs, targets };
     const pick = app.sel.pick;
+    const ghost = pick ? st.players[+pick.split('-')[0]].color : null;
     for (const mv of C) {
       if (mv.kind === 'roll') continue;
       if (mv.kind === 'swap') {
         const a = mv.a.p + '-' + mv.a.m, b = mv.b.p + '-' + mv.b.m;
         srcs.add(a); srcs.add(b);
-        if (pick === a) targets.push({ mv, loc: mv.to, p: mv.b.p });
-        else if (pick === b) targets.push({ mv, loc: mv.from, p: mv.a.p });
+        if (pick === a) targets.push({ mv, loc: mv.to, p: mv.b.p, ghost });
+        else if (pick === b) targets.push({ mv, loc: mv.from, p: mv.a.p, ghost });
         continue;
       }
       const p = st.current;
       if (mv.from.t === 'home') {
         // any home marble of mine can be picked for an "out" or joker move
         st.marbles[p].forEach((l, m) => { if (l.t === 'home') srcs.add(p + '-' + m); });
-        if (pick && st.marbles[p][+pick.split('-')[1]].t === 'home' && +pick.split('-')[0] === p) targets.push({ mv, loc: mv.to, p });
+        if (pick && st.marbles[p][+pick.split('-')[1]].t === 'home' && +pick.split('-')[0] === p) targets.push({ mv, loc: mv.to, p, ghost });
       } else {
         const id = p + '-' + mv.m;
         srcs.add(id);
-        if (pick === id) targets.push({ mv, loc: mv.to, p });
+        if (pick === id) targets.push({ mv, loc: mv.to, p, ghost });
       }
     }
     return { srcs, targets };
@@ -288,6 +302,8 @@
     viewRot = -60 * meSeat;
     drawStatic();
     drawMarbles();
+    ingestLog();
+    const busy = app.busy && app.animNow;
 
     const L = myLegal();
     const pend = st.pending;
@@ -296,7 +312,10 @@
 
     // status line
     let status = '', sub = '';
-    if (st.phase === 'over') {
+    if (busy) {
+      const nm = esc(cur.name);
+      status = busy.t === 'roll' ? `${nm} is rolling…` : busy.t === 'draw' ? `${esc(st.players[busy.p ?? st.current].name)} is drawing a card…` : 'Shuffling the deck…';
+    } else if (st.phase === 'over') {
       status = `${esc(st.players[st.winner].name)} wins!`;
       sub = app.mode === 'client' ? 'Ask the host to start a new game.' : 'Start a new game from the menu.';
     } else if (isMyTurn()) {
@@ -318,12 +337,12 @@
     const hand = handOwner >= 0 ? st.hands[handOwner] : [];
     const playable = new Set(L.filter((mv) => mv.src === 'hand').map((mv) => mv.card));
     let handHTML = hand.map((c) => cardHTML(c, (isMyTurn() && !pend ? (playable.has(c) ? 'playable' : 'dead') : '') + (app.sel.card === c && !pend ? ' sel' : ''))).join('');
-    if (pend && pend.type === 'bonus') handHTML = `<div>${cardHTML(pend.card, 'sel')}</div>` + handHTML;
+    if (pend && pend.type === 'bonus' && !busy) handHTML = `<div>${cardHTML(pend.card, 'sel')}</div>` + handHTML;
     $('hand').innerHTML = handHTML || '<span class="hint">No cards left this round.</span>';
 
     // action buttons
     const acts = [];
-    if (isMyTurn()) {
+    if (isMyTurn() && !busy) {
       let pool = [];
       if (pend && pend.type === 'bonus') { app.sel.card = pend.card; pool = L; }
       else if (!pend && app.sel.card) pool = L.filter((mv) => mv.card === app.sel.card);
@@ -332,7 +351,6 @@
       if (kinds.length > 1 || (kinds.length === 1 && kinds[0].mv.kind === 'roll')) {
         for (const k of kinds) acts.push(`<button data-kind="${k.k}" class="${app.sel.kind === k.k ? '' : 'ghost'}">${k.label}</button>`);
       }
-      if (!pend && app.sel.card) acts.push('<button data-cancel="1" class="ghost">Pick another card</button>');
     }
     $('actions').innerHTML = acts.join('');
 
@@ -347,6 +365,7 @@
     for (const [id, g] of marbleEls) {
       g.classList.toggle('src', srcs.has(id));
       g.classList.toggle('picked', app.sel.pick === id);
+      g.classList.toggle('dim', !!app.sel.pick && app.sel.pick !== id);
     }
     const seen = new Set();
     for (const t of targets) {
@@ -354,8 +373,11 @@
       if (seen.has(k)) continue;
       seen.add(k);
       const [x, y] = locXY(t.p, t.loc, 0);
-      const c = el('circle', { cx: x, cy: y, r: 19, class: 'target' }, layers.targets);
-      c.addEventListener('click', () => play(t.mv.key));
+      const g = el('g', { class: 'target', transform: `translate(${x} ${y})` }, layers.targets);
+      el('circle', { r: 24, class: 'hit' }, g);
+      el('circle', { r: 15, class: 'ghost', fill: `url(#mg-${t.ghost || cur.color})` }, g);
+      addSelMarker(g);
+      g.addEventListener('click', () => play(t.mv.key));
     }
 
     // players
@@ -367,26 +389,203 @@
     }).join('');
 
     // log (newest first)
-    $('log').innerHTML = st.log.slice(-60).reverse().map((l) => `<li class="${l.kill ? 'kill' : ''}${l.win ? 'win' : ''}${l.round ? 'round' : ''}">${esc(l.t)}</li>`).join('');
+    // while a roll or draw is animating, hold back the log lines that would give away the result
+    $('log').innerHTML = st.log.filter((l) => !busy || l.id < busy.id).slice(-60).reverse().map((l) => `<li class="${l.kill ? 'kill' : ''}${l.win ? 'win' : ''}${l.round ? 'round' : ''}">${esc(l.t)}</li>`).join('');
 
-    // die
-    const newest = st.log[st.log.length - 1];
-    const lastRoll = [...st.log].reverse().find((l) => l.roll);
-    if (lastRoll && lastRoll.id > app.seenLog && app.seenLog > 0) {
-      const d = $('dieBox');
-      d.hidden = false;
-      d.textContent = lastRoll.roll;
-      d.style.animation = 'none'; void d.offsetWidth; d.style.animation = '';
-      clearTimeout(render.dieT);
-      render.dieT = setTimeout(() => { d.hidden = true; }, 1800);
-    }
-    if (newest) app.seenLog = newest.id;
-    if (pend && pend.type === 'dice') { $('dieBox').hidden = false; $('dieBox').textContent = pend.value; clearTimeout(render.dieT); }
+    // deck and discard
+    renderPiles();
+    // die: stays up while a rolled number is waiting to be used
+    if (!busy && pend && pend.type === 'dice') { const d = $('dieBox'); d.hidden = false; setDie(pend.value); clearTimeout(render.dieT); }
   }
+
+  // ---------------- deck, die and animations ----------------
+  function setDie(v) { $('dieBox').innerHTML = `<span>${v}</span>`; }
+  function renderPiles() {
+    const st = app.state;
+    const count = st.deckCount != null ? st.deckCount : st.deck.length;
+    const layersN = Math.min(4, Math.ceil(count / 12));
+    $('deck').querySelector('.stack').innerHTML = Array.from({ length: layersN }, (_, i) => `<div class="mcard back" style="--i:${i}"></div>`).join('');
+    $('deckCount').textContent = count;
+    const top = st.discard[st.discard.length - 1];
+    $('discard').innerHTML = top ? miniCard(top) : '';
+  }
+  function miniCard(card) {
+    if (card.startsWith('JK')) return '<div class="mcard joker"><b>★</b><i>Joker</i></div>';
+    const s = E.suitOf(card);
+    const sym = { C: '♣', D: '♦', H: '♥', S: '♠' }[s];
+    return `<div class="mcard ${s === 'D' || s === 'H' ? 'red' : ''}"><b>${E.rankOf(card)}</b><i>${sym}</i></div>`;
+  }
+
+  const animQ = [];
+  let animGen = 0, animRunning = false;
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+
+  // Look at log entries we have not shown yet and queue animations for rolls, draws and new rounds.
+  function ingestLog() {
+    const st = app.state;
+    const L = st.log;
+    if (!L.length) return;
+    const lastId = L[L.length - 1].id;
+    if (app.seenLog < 0 || app.seenLog > lastId) { app.seenLog = lastId; return; }
+    const fresh = L.filter((l) => l.id > app.seenLog);
+    app.seenLog = lastId;
+    if (!fresh.length) return;
+    if (!settings.anim) {
+      const r = [...fresh].reverse().find((l) => l.roll);
+      if (r) {
+        const d = $('dieBox');
+        d.hidden = false; setDie(r.roll);
+        d.classList.remove('pop'); void d.offsetWidth; d.classList.add('pop');
+        clearTimeout(render.dieT);
+        render.dieT = setTimeout(() => { d.hidden = true; }, 1800);
+      }
+      return;
+    }
+    let moved = false;
+    for (const l of fresh) {
+      if (l.moved) moved = true;
+      const delay = moved ? 500 : 0;
+      if (l.round) { animQ.push({ t: 'shuffle', delay, id: l.id }); moved = false; }
+      if (l.roll) { animQ.push({ t: 'roll', v: l.roll, delay, id: l.id }); moved = false; }
+      if (l.draw) { animQ.push({ t: 'draw', card: l.draw, p: l.p, delay, id: l.id }); moved = false; }
+    }
+    if (animQ.length && !animRunning) runAnims();
+  }
+
+  async function runAnims() {
+    const gen = animGen;
+    animRunning = true;
+    app.busy = true;
+    while (animQ.length && gen === animGen) {
+      const a = animQ.shift();
+      app.animNow = a;
+      if (a.delay) await wait(a.delay);
+      if (gen !== animGen) break;
+      render();
+      try {
+        if (a.t === 'roll') await rollAnim(a.v);
+        else if (a.t === 'draw') await drawAnim(a.card);
+        else await shuffleAnim();
+      } catch (e) { console.warn(e); }
+    }
+    if (gen !== animGen) return;
+    animRunning = false;
+    app.busy = false;
+    app.animNow = null;
+    if (app.state) render();
+  }
+  function stopAnims() {
+    animGen++;
+    animQ.length = 0;
+    animRunning = false;
+    app.busy = false;
+    app.animNow = null;
+    document.querySelectorAll('.flycard, .shuf').forEach((n) => n.remove());
+    $('dieBox').classList.remove('rolling');
+  }
+
+  // Party-game style roll: the number flickers fast, slows down, then lands with a bounce.
+  async function rollAnim(v) {
+    const d = $('dieBox');
+    clearTimeout(render.dieT);
+    d.hidden = false;
+    d.classList.add('rolling');
+    const steps = [40, 40, 45, 45, 50, 55, 60, 70, 80, 95, 110, 130, 155, 185, 220, 260];
+    let prev = 0;
+    for (let i = 0; i < steps.length; i++) {
+      let f;
+      do { f = 1 + Math.floor(Math.random() * 6); } while (f === prev || (i === steps.length - 1 && f === v));
+      prev = f;
+      setDie(f);
+      d.animate([{ transform: 'translate(-50%, -50%) translateY(-6px) rotate(' + (i % 2 ? 6 : -6) + 'deg)' }, { transform: 'translate(-50%, -50%)' }], { duration: steps[i] });
+      await wait(steps[i]);
+    }
+    setDie(v);
+    d.classList.remove('rolling');
+    await d.animate([
+      { transform: 'translate(-50%, -50%) scale(1.7)', boxShadow: '0 0 0 14px rgba(255,207,74,.65)' },
+      { transform: 'translate(-50%, -50%) scale(.92)', offset: .6 },
+      { transform: 'translate(-50%, -50%) scale(1)', boxShadow: '0 6px 20px rgba(0,0,0,.5)' },
+    ], { duration: 420, easing: 'ease-out' }).finished;
+    await wait(450);
+    const st = app.state;
+    if (!(st && st.pending && st.pending.type === 'dice')) render.dieT = setTimeout(() => { d.hidden = true; }, 900);
+  }
+
+  function rectIn(node, wrap) {
+    const a = node.getBoundingClientRect(), b = wrap.getBoundingClientRect();
+    return { x: a.left - b.left, y: a.top - b.top, w: a.width, h: a.height, W: b.width, H: b.height };
+  }
+
+  // The 2's extra card: flies off the deck to the middle of the board and flips face up.
+  async function drawAnim(card) {
+    const wrap = document.querySelector('.board-wrap');
+    const r = rectIn($('deck').querySelector('.stack'), wrap);
+    const fc = document.createElement('div');
+    fc.className = 'flycard';
+    fc.style.cssText = `left:${r.x}px;top:${r.y}px;width:${r.w}px;height:${r.h}px`;
+    fc.innerHTML = `<div class="flip"><div class="face back"><div class="mcard back"></div></div><div class="face front">${miniCard(card)}</div></div>`;
+    wrap.appendChild(fc);
+    const svgR = rectIn($('board'), wrap);
+    const dx = svgR.x + svgR.w / 2 - (r.x + r.w / 2), dy = svgR.y + svgR.h / 2 - (r.y + r.h / 2);
+    const scale = Math.max(1.6, (svgR.w * 0.16) / r.w);
+    const move = `translate(${dx}px, ${dy}px) scale(${scale})`;
+    await fc.animate([{ transform: 'none' }, { transform: move }], { duration: 550, easing: 'cubic-bezier(.3,.7,.3,1)', fill: 'forwards' }).finished;
+    await fc.querySelector('.flip').animate([{ transform: 'rotateY(0)' }, { transform: 'rotateY(180deg)' }], { duration: 420, easing: 'ease-in-out', fill: 'forwards' }).finished;
+    await wait(900);
+    await fc.animate([{ transform: move, opacity: 1 }, { transform: move + ' translateY(20px)', opacity: 0 }], { duration: 280, fill: 'forwards' }).finished;
+    fc.remove();
+  }
+
+  // Between rounds: the deck splits in two and riffles back together a few times.
+  async function shuffleAnim() {
+    const deck = $('deck');
+    const stack = deck.querySelector('.stack');
+    const wrap = document.querySelector('.board-wrap');
+    const r = rectIn(stack, wrap);
+    const box = document.createElement('div');
+    box.className = 'shuf';
+    box.style.cssText = `left:${r.x}px;top:${r.y}px;width:${r.w}px;height:${r.h}px`;
+    const N = 8;
+    for (let i = 0; i < N; i++) box.insertAdjacentHTML('beforeend', `<div class="mcard back" style="z-index:${i}"></div>`);
+    wrap.appendChild(box);
+    stack.style.visibility = 'hidden';
+    const cards = [...box.children];
+    const w = r.w;
+    for (let rep = 0; rep < 3; rep++) {
+      const runs = cards.map((c, i) => {
+        const left = i % 2 === 0;
+        const x = (left ? -0.6 : 0.6) * w;
+        return c.animate([
+          { transform: 'none' },
+          { transform: `translate(${x}px, ${-i * 1.5}px) rotate(${left ? -10 : 10}deg)`, offset: 0.4 },
+          { transform: `translate(${x * 0.5}px, ${-i * 1.5 - 6}px) rotate(${left ? -4 : 4}deg)`, offset: 0.6 + i * 0.03 },
+          { transform: 'none' },
+        ], { duration: 520, easing: 'ease-in-out' }).finished;
+      });
+      await Promise.all(runs);
+    }
+    await box.animate([{ transform: 'scale(1)' }, { transform: 'scale(1.12)' }, { transform: 'scale(1)' }], { duration: 220 }).finished;
+    box.remove();
+    stack.style.visibility = '';
+  }
+
+  function renderAnimBtn() {
+    const b = $('animBtn');
+    b.setAttribute('aria-pressed', String(settings.anim));
+    b.querySelector('b').textContent = settings.anim ? 'on' : 'off';
+  }
+  $('animBtn').addEventListener('click', () => {
+    settings.anim = !settings.anim;
+    store.set('marbles.anim', settings.anim);
+    if (!settings.anim) { stopAnims(); if (app.state && !$('game').hidden) render(); }
+    renderAnimBtn();
+  });
+  renderAnimBtn();
 
   $('hand').addEventListener('click', (e) => {
     const c = e.target.closest('.pcard.playable');
-    if (!c) return;
+    if (!c || app.busy) return;
     const card = c.dataset.card;
     app.sel = { card: app.sel.card === card ? null : card, kind: null, pick: null };
     // a card whose only option is rolling the die: show the button rather than auto-rolling
@@ -396,7 +595,6 @@
   $('actions').addEventListener('click', (e) => {
     const b = e.target.closest('button');
     if (!b) return;
-    if (b.dataset.cancel) { app.sel = { card: null, kind: null, pick: null }; return render(); }
     const k = b.dataset.kind;
     const pool = myLegal().filter((mv) => (app.sel.card ? mv.card === app.sel.card : true) && kindKey(mv) === k);
     if (pool.length && pool[0].kind === 'roll') return play(pool[0].key);
@@ -557,7 +755,8 @@
       const fresh = !app.state;
       app.state = msg.state;
       app.me = msg.me;
-      if (fresh) app.seenLog = 0;
+      // A brand-new game shows its opening shuffle; joining or reconnecting mid-game skips old events.
+      if (fresh) app.seenLog = msg.state.round === 1 && !msg.state.lastMove ? 0 : -1;
       app.sel = { card: null, kind: null, pick: null };
       show('game');
       render();
@@ -585,20 +784,24 @@
     $('lobbyTitle').textContent = isLocal ? 'Set up players' : 'Waiting for players';
     $('codeLine').innerHTML = isLocal ? '' : `Room code <b>${esc(app.code || '')}</b>`;
     $('lobbyHint').textContent = isLocal
-      ? 'Everyone plays on this screen and takes turns. Add 2 to 6 players.'
+      ? 'Everyone plays on this screen and takes turns. For each player, pick a color, type a name and press Add player. Add 2 to 6 players.'
       : isHost ? 'Send this code to your cousins. They open this same page, type their name and the code, then press Join.'
         : 'You are in! The host will start the game once everyone has joined.';
     $('localAdd').hidden = !isLocal;
     const mine = app.lobby.find((p) => (isHost ? p.token === myToken : p.you));
     const taken = new Map(app.lobby.map((p) => [p.seat, p]));
-    $('seatPick').innerHTML = isLocal ? '<span class="hint">Colors are given out in order as you add players.</span>'
-      : E.COLORS.map((c, s) => {
+    if (isLocal && (app.localSeat == null || taken.has(app.localSeat))) app.localSeat = nextFreeSeat();
+    $('seatPick').innerHTML = E.COLORS.map((c, s) => {
         const owner = taken.get(s);
-        const meHere = owner && mine && owner === mine;
+        const meHere = isLocal ? s === app.localSeat && !owner : owner && mine && owner === mine;
         return `<button class="seat" data-seat="${s}" aria-pressed="${meHere}" ${owner && !meHere ? 'disabled' : ''} style="background:radial-gradient(circle at 35% 30%, ${COLOR_HEX[c][0]}, ${COLOR_HEX[c][1]} 50%, ${COLOR_HEX[c][2]})" aria-label="${COLOR_NAME[c]}">${COLOR_NAME[c]}</button>`;
       }).join('');
     const sorted = app.lobby.slice().sort((a, b) => a.seat - b.seat);
-    $('lobbyList').innerHTML = sorted.map((p) => `<li class="${p.online === false ? 'off' : ''}"><span class="dot" style="background:${COLOR_HEX[E.COLORS[p.seat]][1]}"></span>${esc(p.name)}${(isHost ? p.token === myToken : p.you) ? ' (you)' : ''}<span class="meta">${COLOR_NAME[E.COLORS[p.seat]]}</span></li>`).join('');
+    $('lobbyList').innerHTML = sorted.map((p) => `<li class="${p.online === false ? 'off' : ''}"><span class="dot" style="background:${COLOR_HEX[E.COLORS[p.seat]][1]}"></span>${esc(p.name)}${(isHost ? p.token === myToken : p.you) ? ' (you)' : ''}<span class="meta">${COLOR_NAME[E.COLORS[p.seat]]}</span>${isLocal ? `<button class="ghost rm" data-rm="${esc(p.token)}" aria-label="Remove ${esc(p.name)}">✕</button>` : ''}</li>`).join('');
+    $('lobbyList').querySelectorAll('.rm').forEach((b) => b.addEventListener('click', () => {
+      app.lobby = app.lobby.filter((p) => p.token !== b.dataset.rm);
+      renderLobby();
+    }));
     $('startGameBtn').hidden = !(isHost || isLocal);
     $('startGameBtn').disabled = app.lobby.length < 2;
     if ((isHost || isLocal) && app.lobby.length < 2) $('lobbyMsg').textContent = 'Need at least 2 players to start.';
@@ -609,6 +812,7 @@
     const b = e.target.closest('.seat');
     if (!b || b.disabled) return;
     const s = +b.dataset.seat;
+    if (app.mode === 'local') { app.localSeat = s; renderLobby(); $('localName').focus(); return; }
     if (app.mode === 'host') {
       const me = app.lobby.find((p) => p.token === myToken);
       if (!app.lobby.some((p) => p.seat === s)) me.seat = s;
@@ -620,11 +824,17 @@
     const name = ($('localName').value || '').trim().slice(0, 16) || `Player ${app.lobby.length + 1}`;
     if (app.lobby.length >= 6) return;
     const used = new Set(app.lobby.map((p) => p.seat));
-    const seat = [0, 3, 1, 4, 2, 5].find((s) => !used.has(s));
+    const seat = app.localSeat != null && !used.has(app.localSeat) ? app.localSeat : nextFreeSeat();
     app.lobby.push({ token: 'local' + seat, name, seat });
+    app.localSeat = null;
     $('localName').value = '';
     renderLobby();
   });
+  function nextFreeSeat() {
+    const used = new Set(app.lobby.map((p) => p.seat));
+    const s = [0, 3, 1, 4, 2, 5].find((x) => !used.has(x));
+    return s == null ? null : s;
+  }
   $('localName').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('localAddBtn').click(); });
 
   $('startGameBtn').addEventListener('click', () => {
@@ -666,6 +876,7 @@
     app.mode = 'host';
     app.lobby = h.lobby || [];
     app.state = h.state || null;
+    app.seenLog = -1;
     if (!app.lobby.some((p) => p.token === myToken)) app.lobby.push({ token: myToken, name: myName(), seat: 0 });
     startPeerHost(h.code, 0);
   });
@@ -683,6 +894,7 @@
     const saved = store.get('marbles.local');
     if (saved && saved.state && saved.state.phase === 'play' && $('localBtn').dataset.resume !== 'no') {
       app.state = saved.state;
+      app.seenLog = -1;
       return afterStateChange();
     }
     app.lobby = [];
@@ -691,8 +903,9 @@
   });
 
   function reset() {
+    stopAnims();
     if (app.peer) { try { app.peer.destroy(); } catch { /* ignore */ } }
-    Object.assign(app, { mode: null, code: null, peer: null, conn: null, conns: new Map(), lobby: [], state: null, me: -1, sel: { card: null, kind: null, pick: null }, seenLog: 0 });
+    Object.assign(app, { mode: null, code: null, peer: null, conn: null, conns: new Map(), lobby: [], state: null, me: -1, sel: { card: null, kind: null, pick: null }, seenLog: 0, localSeat: null });
     drawnRot = null;
   }
 
@@ -740,17 +953,14 @@
     <ul>
       <li>New marbles come out onto your colored exit spot. You can't bring another out while one of yours is sitting there.</li>
       <li>You can't hop or land on your own marbles. You can hop other players' marbles, and landing exactly on one sends it home.</li>
-      <li>The middle hole is reached with an exact count from one of the six inner corners. From the middle you need to move exactly 1 to any inner corner (or be swapped out). A move that reaches a corner with 2 to spare passes through the middle and lands on any inner corner.</li>
+      <li>The middle hole is reached with an exact count from one of the six inner corners. From the middle you need to move exactly 1 to any inner corner (or be swapped out). A move that reaches a corner with 2 to spare passes through the middle and lands on any inner corner. A 4 can go backward into or through the middle the same way.</li>
       <li>Getting into your finish needs an exact count. Finish spots are safe, but your own marbles there still block. A 4 can't back into your finish, but you can back up past it and come forward again.</li>
-    </ul>
-    <h3 class="guess">Our best guesses (tell us if these are wrong)</h3>
-    <ul>
       <li>A marble on its own exit spot is <b>not</b> safe: it can be killed, and bringing a marble out onto an opponent sitting there kills it.</li>
-      <li>Marbles in your finish can move further in with an exact count.</li>
+      <li>Marbles already in your finish can move further in by any count that fits without hopping your own marbles. With 3 empty spots ahead you can move 1, 2 or 3, but not 4.</li>
       <li>When a move could either go into your finish or keep going around, you choose.</li>
       <li>The Jack and Joker only work on marbles on the main board or in the middle, not on marbles at home or in a finish.</li>
       <li>A split 7 must use all 7 spaces.</li>
-      <li>If the drawn card from a 2 has no valid move, it is discarded.</li>
+      <li>With a 2 you move first, then draw the extra card. If that card has no valid move, it is discarded.</li>
       <li>A skipped player keeps their cards and can play later in the round if a move opens up. When nobody can move, the round ends.</li>
       <li>The dealer moves one seat clockwise each round, and the player after the dealer starts.</li>
     </ul>`;
