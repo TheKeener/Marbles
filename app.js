@@ -4,7 +4,7 @@
   const $ = (id) => document.getElementById(id);
   const PREFIX = 'cousins-marbles-v1-';
   // Bump with every release so a host and players on different cached versions get told to refresh.
-  const APP_VERSION = 3;
+  const APP_VERSION = 4;
   // Optional: ?peer=host:port uses a self-run PeerJS server instead of the free public one (for testing).
   const PEER_OPTS = (() => {
     const q = new URLSearchParams(location.search).get('peer');
@@ -55,6 +55,7 @@
   function show(screen) {
     for (const s of ['start', 'lobby', 'game']) $(s).hidden = s !== screen;
     $('leaveBtn').hidden = screen === 'start';
+    document.body.classList.toggle('ingame', screen === 'game');
   }
   function toast(text) {
     $('toastText').textContent = text;
@@ -138,13 +139,14 @@
       const c = E.COLORS[k];
       for (let i = 0; i < 4; i++) { hole(...finXY(k, i), c); hole(...homeXY(k, i), c); }
     }
-    // names next to each player's home
-    for (const p of st.players) {
-      const [x, y] = homeXY(p.seat, 3.9);
-      const anchor = x < -120 ? 'start' : x > 120 ? 'end' : 'middle';
-      const t = el('text', { x: x + (anchor === 'start' ? -20 : anchor === 'end' ? 20 : 0), y: y + (y > 0 ? 34 : -34), class: 'pname', 'text-anchor': anchor, 'dominant-baseline': 'middle' }, svg);
+    // names just off the board, horizontal, with the edge nearest the board touching the line
+    // that the player's home marbles make (right-side players spill right, left-side ones left)
+    const names = st.players.map((p) => {
+      const t = el('text', { class: 'pname', 'dominant-baseline': 'central' }, svg);
       t.textContent = p.name;
-    }
+      return { t, seat: p.seat };
+    });
+    placeNames(names);
     layers = {
       marks: el('g', {}, svg),
       marbles: el('g', {}, svg),
@@ -152,6 +154,98 @@
     };
     drawnPlayers = null;
   }
+
+  // ---------------- board frame: names, piles and the banner strip ----------------
+  const BOARD_EDGE = 430;                    // apothem of the octagon (plus its outline)
+  const PILE_W = 64, PILE_H = 90, PILE_GAP = 14, LABEL_H = 44;
+  const TOP_Y = -545;                        // the band above the board holds the deck, discard and pop-ups
+  let frame = { x0: -470, x1: 470, y0: TOP_Y, y1: 470 };
+  // true when the box stays clear of the octagon (checked against each of its 8 edge directions)
+  function clearOfBoard(x0, y0, x1, y1, margin) {
+    for (let k = 0; k < 8; k++) {
+      const a = 45 * k * deg, nx = Math.cos(a), ny = Math.sin(a);
+      const lo = Math.min(nx * x0 + ny * y0, nx * x1 + ny * y0, nx * x0 + ny * y1, nx * x1 + ny * y1);
+      if (lo >= BOARD_EDGE + margin) return true;
+    }
+    return false;
+  }
+  const overlap = (a, b) => a.x0 < b.x1 && b.x0 < a.x1 && a.y0 < b.y1 && b.y0 < a.y1;
+  function placeNames(names) {
+    const boxes = [];
+    for (const n of names) {
+      let w = 0, h = 0;
+      try { const bb = n.t.getBBox(); w = bb.width; h = bb.height * 0.8; } catch { /* not rendered yet */ }
+      if (!w) { w = n.t.textContent.length * 12.5; h = 26; }
+      const a = (armAngle(n.seat) + 30 + viewRot) * deg, ux = Math.cos(a), uy = Math.sin(a);
+      const right = ux > 0.01, left = ux < -0.01;
+      let box = null;
+      for (let d = 360; d < 700; d += 2) {
+        const px = ux * d, py = uy * d;
+        const x0 = right ? px : left ? px - w : px - w / 2;
+        const b = { x0, x1: x0 + w, y0: py - h / 2, y1: py + h / 2, px, py };
+        if (clearOfBoard(b.x0, b.y0, b.x1, b.y1, 8)) { box = b; break; }
+      }
+      n.t.setAttribute('x', right ? box.px : left ? box.px : box.px);
+      n.t.setAttribute('y', box.py);
+      n.t.setAttribute('text-anchor', right ? 'start' : left ? 'end' : 'middle');
+      boxes.push(box);
+    }
+    const f = { x0: -470, x1: 470, y0: TOP_Y, y1: 470 };
+    for (const b of boxes) { f.x0 = Math.min(f.x0, b.x0 - 12); f.x1 = Math.max(f.x1, b.x1 + 12); f.y1 = Math.max(f.y1, b.y1 + 10); }
+    // keep the deck column (deck, its label and the die) and the discard column clear of names
+    for (let i = 0; i < 3; i++) {
+      const deckCol = { x0: f.x0 + PILE_GAP, x1: f.x0 + PILE_GAP + PILE_W, y0: f.y0, y1: f.y0 + PILE_GAP + PILE_H + LABEL_H + 12 + PILE_W };
+      const discCol = { x0: f.x1 - PILE_GAP - PILE_W, x1: f.x1 - PILE_GAP, y0: f.y0, y1: f.y0 + PILE_GAP + PILE_H + LABEL_H };
+      for (const b of boxes) {
+        if (overlap(deckCol, b)) f.x0 = Math.min(f.x0, b.x0 - 2 * PILE_GAP - PILE_W);
+        if (overlap(discCol, b)) f.x1 = Math.max(f.x1, b.x1 + 2 * PILE_GAP + PILE_W);
+      }
+    }
+    frame = f;
+    svg.setAttribute('viewBox', `${f.x0.toFixed(1)} ${f.y0} ${(f.x1 - f.x0).toFixed(1)} ${(f.y1 - f.y0).toFixed(1)}`);
+  }
+
+  // board units -> pixels inside .board-wrap (the svg keeps its aspect ratio and is centered)
+  function boardScale() {
+    const wrap = svg.parentElement;
+    const r = svg.getBoundingClientRect(), b = wrap.getBoundingClientRect();
+    const W = frame.x1 - frame.x0, H = frame.y1 - frame.y0;
+    const s = Math.min(r.width / W, r.height / H);
+    // preserveAspectRatio is xMidYMin: centered across, pinned to the top
+    return { s, ox: r.left - b.left + (r.width - W * s) / 2 - frame.x0 * s, oy: r.top - b.top - frame.y0 * s };
+  }
+  function layoutFrame() {
+    if ($('game').hidden || !app.state) return;
+    const { s, ox, oy } = boardScale();
+    if (!s) return;
+    const px = (x, y) => [ox + x * s, oy + y * s];
+    const wrap = svg.parentElement;
+    wrap.style.setProperty('--u', s.toFixed(4));
+    const [dx, dy] = px(frame.x0 + PILE_GAP, frame.y0 + PILE_GAP);
+    Object.assign($('pileL').style, { left: dx + 'px', top: dy + 'px', width: PILE_W * s + 'px' });
+    const [rx] = px(frame.x1 - PILE_GAP - PILE_W, 0);
+    Object.assign($('pileR').style, { left: rx + 'px', top: dy + 'px', width: PILE_W * s + 'px' });
+    // pop-ups sit in the band above the board, centered between the deck and the discard
+    const left = dx + PILE_W * s, right = rx;
+    const [, bandTop] = px(0, frame.y0 + 6), [, bandBot] = px(0, -BOARD_EDGE - 8);
+    const bn = $('banner');
+    Object.assign(bn.style, {
+      left: (left + right) / 2 + 'px', top: (bandTop + bandBot) / 2 + 'px',
+      maxWidth: Math.max(80, right - left - 16 * s * 2) + 'px', height: (bandBot - bandTop) * 0.8 + 'px',
+    });
+    bn.style.setProperty('--bh', (bandBot - bandTop) * 0.8 + 'px');
+    fitBanner();
+  }
+  function fitBanner() {
+    const bn = $('banner');
+    if (bn.hidden) return;
+    bn.style.fontSize = '';
+    const max = parseFloat(bn.style.maxWidth) || 0;
+    const fs = parseFloat(getComputedStyle(bn).fontSize);
+    if (max && bn.scrollWidth > max) bn.style.fontSize = Math.max(10, fs * (max / bn.scrollWidth) * 0.97) + 'px';
+  }
+  new ResizeObserver(() => layoutFrame()).observe(document.querySelector('.board-wrap'));
+  if (document.fonts && document.fonts.ready) document.fonts.ready.then(() => { drawnRot = null; if (app.state && !$('game').hidden) render(); });
 
   // The "you can pick this" marker: a dashed gold ring on a dark outline, so it reads on every marble color.
   function addSelMarker(g) {
@@ -238,13 +332,9 @@
     const pend = st.pending;
     if (pend && pend.type !== 'bonus') return L; // dice / split: everything is one kind
     if (!app.sel.card) return [];
-    let C = L.filter((mv) => mv.card === app.sel.card);
-    if (app.sel.kind) C = C.filter((mv) => kindKey(mv) === app.sel.kind);
-    else {
-      const kinds = [...new Set(C.map(kindKey))];
-      if (kinds.length === 1 && C[0].kind !== 'roll') { app.sel.kind = kinds[0]; } else return [];
-    }
-    return C;
+    // a card always needs its action picked first (even when it only has one), then the marble
+    if (!app.sel.kind) return [];
+    return L.filter((mv) => mv.card === app.sel.card && kindKey(mv) === app.sel.kind);
   }
 
   function marbleOf(mv) { // the "picked" marble for a move: {p, m}
@@ -269,15 +359,10 @@
         continue;
       }
       const p = st.current;
-      if (mv.from.t === 'home') {
-        // any home marble of mine can be picked for an "out" or joker move
-        st.marbles[p].forEach((l, m) => { if (l.t === 'home') srcs.add(p + '-' + m); });
-        if (pick && st.marbles[p][+pick.split('-')[1]].t === 'home' && +pick.split('-')[0] === p) targets.push({ mv, loc: mv.to, p, ghost });
-      } else {
-        const id = p + '-' + mv.m;
-        srcs.add(id);
-        if (pick === id) targets.push({ mv, loc: mv.to, p, ghost });
-      }
+      // "out" and Joker moves always use the home marble closest to the middle (the engine's choice)
+      const id = p + '-' + mv.m;
+      srcs.add(id);
+      if (pick === id) targets.push({ mv, loc: mv.to, p, ghost });
     }
     return { srcs, targets };
   }
@@ -289,22 +374,15 @@
     const st = app.state;
     const loc = st.marbles[p][m];
     const hit = targets.find((t) => E.locKey(t.loc) === E.locKey(loc) && (loc.t !== 'fin' || t.p === p) && loc.t !== 'home');
-    if (hit) return tapTarget(hit.mv.key, true);
+    if (hit) return play(hit.mv.key);
     if (srcs.has(id)) {
       // picking a marble only previews where it can go; tapping a preview confirms the move
       app.sel.pick = app.sel.pick === id ? null : id;
       app.sel.manual = true;
-      app.sel.armed = null;
       render();
     }
   }
 
-  // A preview on an empty spot moves on the first tap. A preview on a spot with a marble in it
-  // (a Jack swap, or landing on someone) is marked first and needs a second tap or Confirm.
-  function tapTarget(key, occupied) {
-    if (occupied && app.sel.armed !== key) { app.sel.armed = key; return render(); }
-    play(key);
-  }
   function occupiedLoc(loc) {
     if (loc.t !== 'track' && loc.t !== 'center') return false;
     return app.state.marbles.some((ms) => ms.some((l) => E.sameLoc(l, loc)));
@@ -343,6 +421,7 @@
     const meSeat = app.mode === 'local' || app.me < 0 ? 0 : st.players[app.me].seat;
     viewRot = -60 * meSeat;
     drawStatic();
+    layoutFrame();
     ingestLog();
     drawMarbles();
     const busy = app.busy && app.animNow;
@@ -352,6 +431,13 @@
     const cur = st.players[st.current];
     const handOwner = app.mode === 'local' ? st.current : app.me;
 
+    // Nothing is picked for you, except getting a marble out (or a Joker) with every option coming
+    // from home: that always uses the home marble closest to the middle, so it is picked right away.
+    if (pend && pend.type === 'bonus') app.sel.card = pend.card;
+    if (!app.sel.pick && !app.sel.manual) {
+      const C = candidates().filter((mv) => mv.kind !== 'roll');
+      if (C.length && C.every((mv) => mv.from && mv.from.t === 'home')) app.sel.pick = st.current + '-' + C[0].m;
+    }
     // status line
     let status = '', sub = '';
     if (busy) {
@@ -366,8 +452,9 @@
       else if (pend.type === 'dice') status = `${who}: you rolled a ${pend.value}`, sub = 'Pick a marble to move' + (pend.value === 1 || pend.value === 6 ? ', or bring one out.' : '.');
       else if (pend.type === 'bonus') status = `${who}: you drew ${E.cardLabel(pend.card)}`, sub = 'You must play it now.';
       else if (pend.type === 'split') status = `${who}: ${pend.remaining} spaces of your 7 left`, sub = 'Pick a different marble for each part.';
-      if (!pend && app.sel.card) sub = 'Now pick a marble, then where it goes.';
-      if (app.sel.armed) sub = 'Tap the marked marble again, or press Confirm.';
+      if (app.sel.card && !app.sel.kind) sub = 'Now pick what to do with it.';
+      else if (app.sel.card && app.sel.pick) sub = 'Now tap where it goes.';
+      else if (app.sel.card) sub = 'Now pick a marble, then where it goes.';
     } else {
       status = `Waiting for ${esc(cur.name)}`;
       if (pend && pend.type === 'dice') sub = `${esc(cur.name)} rolled a ${pend.value}`;
@@ -395,23 +482,13 @@
       else if (!pend && app.sel.card) pool = L.filter((mv) => mv.card === app.sel.card);
       const kinds = [];
       for (const mv of pool) { const k = kindKey(mv); if (!kinds.find((x) => x.k === k)) kinds.push({ k, label: KIND_LABEL(mv), mv }); }
-      if (kinds.length > 1 || (kinds.length === 1 && kinds[0].mv.kind === 'roll')) {
-        for (const k of kinds) acts.push(`<button data-kind="${k.k}" class="${app.sel.kind === k.k ? '' : 'ghost'}">${k.label}</button>`);
-      }
-      if (app.sel.armed && L.some((mv) => mv.key === app.sel.armed)) acts.push('<button data-confirm="1">Confirm</button>');
-      else app.sel.armed = null;
+      for (const k of kinds) acts.push(`<button data-kind="${k.k}" class="${app.sel.kind === k.k ? '' : 'ghost'}">${k.label}</button>`);
     }
     $('actions').innerHTML = acts.join('');
 
     // highlights
     layers.marks.textContent = '';
     layers.targets.textContent = '';
-    // When only one marble (or only home marbles) can move, pick it right away so its moves preview.
-    if (!app.sel.pick && !app.sel.manual) {
-      const s0 = sourcesAndTargets().srcs;
-      const groups = new Set([...s0].map((id) => { const [pp, mm] = id.split('-').map(Number); return st.marbles[pp][mm].t === 'home' ? 'home' + pp : id; }));
-      if (groups.size === 1) app.sel.pick = [...s0][0];
-    }
     const { srcs, targets } = sourcesAndTargets();
     for (const [id, g] of marbleEls) {
       g.classList.toggle('src', srcs.has(id));
@@ -430,13 +507,12 @@
       seen.add(k);
       const [x, y] = locXY(t.p, t.loc, 0);
       const occ = occupiedLoc(t.loc);
-      const armed = occ && app.sel.armed === t.mv.key;
-      const g = el('g', { class: `target${occ ? ' occ' : ''}${armed ? ' armed' : ''}`, transform: `translate(${x} ${y})` }, layers.targets);
+      const g = el('g', { class: `target${occ ? ' occ' : ''}`, transform: `translate(${x} ${y})` }, layers.targets);
       el('circle', { r: 24, class: 'hit' }, g);
       // no see-through copy on top of another marble: the colors would mix (red over blue looks purple)
       if (!occ) el('circle', { r: 15, class: 'ghost', fill: `url(#mg-${t.ghost || cur.color})` }, g);
       addSelMarker(g);
-      g.addEventListener('click', () => tapTarget(t.mv.key, occ));
+      g.addEventListener('click', () => play(t.mv.key));
     }
 
     // players
@@ -468,7 +544,7 @@
     app.turnKey = turnKey;
   }
 
-  const winsBadge = (n) => (n ? ` <span class="wins" title="${n} win${n > 1 ? 's' : ''}">🏆${n > 1 ? n : ''}</span>` : '');
+  const winsBadge = (n) => (n ? ` <span class="wins" title="${n} win${n > 1 ? 's' : ''}">🏆<b>${n}</b></span>` : '');
   function standingsText(st) {
     const pl = st.places || [];
     if (!pl.length) return '';
@@ -527,6 +603,7 @@
     b.textContent = text;
     b.className = 'banner ' + (cls || '');
     b.hidden = false;
+    fitBanner();
     b.classList.remove('in'); void b.offsetWidth; b.classList.add('in');
     clearTimeout(bannerT);
     return new Promise((r) => { bannerT = setTimeout(() => { b.hidden = true; r(); }, ms); });
@@ -590,8 +667,11 @@
     const layersN = Math.min(4, Math.ceil(count / 12));
     $('deck').querySelector('.stack').innerHTML = Array.from({ length: layersN }, (_, i) => `<div class="mcard back" style="--i:${i}"></div>`).join('');
     $('deckCount').textContent = count;
-    const top = st.discard[st.discard.length - 1];
-    $('discard').innerHTML = top ? miniCard(top) : '';
+    // the discard pile stacks up the same way the deck does, with the last card played face up on top
+    const dn = st.discard.length;
+    const top = st.discard[dn - 1];
+    const under = dn ? Math.min(3, Math.ceil(dn / 12) - 1) : 0;
+    $('discard').innerHTML = top ? `<div class="stack">${Array.from({ length: under }, (_, i) => `<div class="mcard blank" style="--i:${i}"></div>`).join('')}<div class="top" style="--i:${under}">${miniCard(top)}</div></div>` : '';
   }
   function miniCard(card) {
     if (card.startsWith('JK')) return '<div class="mcard joker"><b>★</b><i>Joker</i></div>';
@@ -744,9 +824,9 @@
     }
   }
 
-  function boardToWrap(x, y, wrap) {
-    const r = rectIn($('board'), wrap);
-    return [r.x + ((x + 470) / 940) * r.w, r.y + ((y + 470) / 940) * r.h];
+  function boardToWrap(x, y) {
+    const { s, ox, oy } = boardScale();
+    return [ox + x * s, oy + y * s];
   }
   // Each round: cards fly from the deck to every player, one at a time around the table.
   async function dealAnim(order) {
@@ -789,9 +869,9 @@
     fc.style.cssText = `left:${r.x}px;top:${r.y}px;width:${r.w}px;height:${r.h}px`;
     fc.innerHTML = `<div class="flip"><div class="face back"><div class="mcard back"></div></div><div class="face front">${miniCard(card)}</div></div>`;
     wrap.appendChild(fc);
-    const svgR = rectIn($('board'), wrap);
-    const dx = svgR.x + svgR.w / 2 - (r.x + r.w / 2), dy = svgR.y + svgR.h / 2 - (r.y + r.h / 2);
-    const scale = Math.max(1.6, (svgR.w * 0.16) / r.w);
+    const [cx, cy] = boardToWrap(0, 0);
+    const dx = cx - (r.x + r.w / 2), dy = cy - (r.y + r.h / 2);
+    const scale = Math.max(1.6, (940 * boardScale().s * 0.16) / r.w);
     const move = `translate(${dx}px, ${dy}px) scale(${scale})`;
     await fc.animate([{ transform: 'none' }, { transform: move }], { duration: 550, easing: 'cubic-bezier(.3,.7,.3,1)', fill: 'forwards' }).finished;
     await fc.querySelector('.flip').animate([{ transform: 'rotateY(0)' }, { transform: 'rotateY(180deg)' }], { duration: 420, easing: 'ease-in-out', fill: 'forwards' }).finished;
@@ -892,14 +972,12 @@
     const b = e.target.closest('button');
     if (!b) return;
     if (b.dataset.act) return onOverAction(b.dataset.act);
-    if (b.dataset.confirm) return app.sel.armed && play(app.sel.armed);
     const k = b.dataset.kind;
     const pool = myLegal().filter((mv) => (app.sel.card ? mv.card === app.sel.card : true) && kindKey(mv) === k);
     if (pool.length && pool[0].kind === 'roll') return play(pool[0].key);
     app.sel.kind = k;
     app.sel.pick = null;
     app.sel.manual = false;
-    app.sel.armed = null;
     render();
   });
 
@@ -946,10 +1024,13 @@
       });
       conn.on('error', () => {});
     });
-    peer.on('disconnected', () => { try { peer.reconnect(); } catch { /* ignore */ } });
+    // only reconnect a live peer: destroy() also fires 'disconnected', and reconnecting then would
+    // keep the room code taken, so "Resume my game" could never reopen it
+    peer.on('disconnected', () => { if (app.peer === peer && !peer.destroyed) { try { peer.reconnect(); } catch { /* ignore */ } } });
     peer.on('error', (err) => {
       console.warn('peer error', err.type, err);
       if (err.type === 'unavailable-id') {
+        if (app.peer === peer) app.peer = null;
         peer.destroy();
         if (app.state || app.lobby.length > 1) {
           // resuming: the old room is still being released; try again shortly
@@ -1030,7 +1111,9 @@
     const peer = new Peer(PEER_OPTS);
     app.peer = peer;
     peer.on('open', go);
-    peer.on('disconnected', () => { try { peer.reconnect(); } catch { /* ignore */ } });
+    // only reconnect a live peer: destroy() also fires 'disconnected', and reconnecting then would
+    // keep the room code taken, so "Resume my game" could never reopen it
+    peer.on('disconnected', () => { if (app.peer === peer && !peer.destroyed) { try { peer.reconnect(); } catch { /* ignore */ } } });
     peer.on('error', (err) => {
       console.warn('peer error', err.type, err);
       if (err.type === 'peer-unavailable') {
@@ -1224,7 +1307,7 @@
 
   function reset() {
     stopAnims();
-    if (app.peer) { try { app.peer.destroy(); } catch { /* ignore */ } }
+    if (app.peer) { const old = app.peer; app.peer = null; try { old.destroy(); } catch { /* ignore */ } }
     $('winBox').hidden = true;
     $('banner').hidden = true;
     document.title = 'Marbles';
@@ -1233,22 +1316,26 @@
   }
 
   let leaveArmed = 0;
+  const EXIT_LABEL = '<span class="lg">Exit to menu</span><span class="sm">Exit</span>';
+  const EXIT_ARMED = '<span class="lg">Click again to exit</span><span class="sm">Sure?</span>';
   function leave(silent) {
     if (!silent) {
       if (Date.now() - leaveArmed > 3000) {
         leaveArmed = Date.now();
-        $('leaveBtn').textContent = app.mode === 'host' ? 'Click again: ends the game for everyone' : 'Click again to leave';
-        setTimeout(() => { $('leaveBtn').textContent = 'Leave game'; }, 3000);
+        $('leaveBtn').innerHTML = EXIT_ARMED;
+        setTimeout(() => { $('leaveBtn').innerHTML = EXIT_LABEL; }, 3000);
         return;
       }
-      if (app.mode === 'host') store.del('marbles.host');
+      // The host's game stays saved, so "Resume my game" on the menu reopens it and everyone
+      // reconnects; the other players wait for the host meanwhile.
       if (app.mode === 'local') store.del('marbles.local');
-      if (app.mode === 'client') store.del('marbles.client');
     }
-    $('leaveBtn').textContent = 'Leave game';
+    $('leaveBtn').innerHTML = EXIT_LABEL;
     const msg = $('startMsg').textContent;
     reset();
-    $('resumeBtn').hidden = !store.get('marbles.host');
+    const h = store.get('marbles.host');
+    $('resumeBtn').hidden = !h;
+    if (h) $('resumeBtn').textContent = `Resume my game (room ${h.code})`;
     show('start');
     $('startMsg').textContent = silent ? msg : '';
   }

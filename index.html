@@ -8,7 +8,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Baloo+2:wght@500;700;800&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="style.css?v=3">
+<link rel="stylesheet" href="style.css?v=4">
 </head>
 <body>
 <header>
@@ -16,7 +16,7 @@
   <nav>
     <button id="animBtn" class="ghost" aria-pressed="true"><span class="lg">Animations</span><span class="sm">Anim.</span> <b>on</b></button>
     <button id="rulesBtn" class="ghost">Rules</button>
-    <button id="leaveBtn" class="ghost" hidden>Leave game</button>
+    <button id="leaveBtn" class="ghost" hidden><span class="lg">Exit to menu</span><span class="sm">Exit</span></button>
   </nav>
 </header>
 
@@ -68,11 +68,13 @@
 <section id="game" class="screen" hidden>
   <div class="table">
     <div class="board-wrap">
-      <svg id="board" viewBox="-470 -470 940 940" aria-label="Marbles board"></svg>
-      <div class="corner-l">
+      <svg id="board" viewBox="-470 -545 940 1015" preserveAspectRatio="xMidYMin meet" aria-label="Marbles board"></svg>
+      <div id="pileL" class="pilecol">
         <div id="deck" class="pile deck" aria-label="Deck"><div class="stack"></div><span class="count" id="deckCount"></span></div>
+        <span class="plabel">Deck</span>
         <div id="dieBox" class="die" hidden></div>
       </div>
+      <div id="banner" class="banner" hidden role="status"></div>
       <div id="winBox" class="winbox" hidden>
         <div class="wincard" role="dialog" aria-labelledby="winTitle">
           <button id="winClose" class="ghost close" aria-label="Close">✕</button>
@@ -82,7 +84,10 @@
           <div id="winActs" class="row"></div>
         </div>
       </div>
-      <div id="discard" class="pile discard" aria-label="Discard pile"></div>
+      <div id="pileR" class="pilecol">
+        <div id="discard" class="pile discard" aria-label="Discard pile"></div>
+        <span class="plabel">Discard</span>
+      </div>
     </div>
     <aside class="side">
       <div id="status" class="status"></div>
@@ -94,7 +99,6 @@
   </div>
 </section>
 
-<div id="banner" class="banner" hidden role="status"></div>
 <canvas id="confetti" hidden></canvas>
 
 <dialog id="rules">
@@ -105,7 +109,7 @@
 <dialog id="toast"><p id="toastText"></p><form method="dialog"><button>OK</button></form></dialog>
 
 <script src="peerjs.min.js"></script>
-<script src="engine.js?v=3"></script>
-<script src="app.js?v=3"></script>
+<script src="engine.js?v=4"></script>
+<script src="app.js?v=4"></script>
 </body>
 </html>
