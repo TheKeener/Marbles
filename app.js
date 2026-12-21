@@ -4,7 +4,7 @@
   const $ = (id) => document.getElementById(id);
   const PREFIX = 'cousins-marbles-v1-';
   // Bump with every release so a host and players on different cached versions get told to refresh.
-  const APP_VERSION = 4;
+  const APP_VERSION = 5;
   // Optional: ?peer=host:port uses a self-run PeerJS server instead of the free public one (for testing).
   const PEER_OPTS = (() => {
     const q = new URLSearchParams(location.search).get('peer');
@@ -359,8 +359,13 @@
         continue;
       }
       const p = st.current;
-      // "out" and Joker moves always use the home marble closest to the middle (the engine's choice)
       const id = p + '-' + mv.m;
+      if (mv.from.t === 'home') {
+        // "out" and Joker moves always use the home marble closest to the middle (the engine's
+        // choice), so that marble isn't a choice: its destinations show until another marble is picked
+        if (!pick) targets.push({ mv, loc: mv.to, p, ghost: st.players[p].color });
+        continue;
+      }
       srcs.add(id);
       if (pick === id) targets.push({ mv, loc: mv.to, p, ghost });
     }
@@ -391,12 +396,14 @@
   function play(key) {
     if (app.busy) return;
     app.sel = { card: null, kind: null, pick: null };
+    const ms = app.readyAt ? Date.now() - app.readyAt : 0;
+    app.readyAt = 0;
     if (app.mode === 'client') {
-      send(app.conn, { t: 'move', key, token: myToken });
+      send(app.conn, { t: 'move', key, token: myToken, ms });
       return;
     }
     try {
-      app.state = E.applyMove(app.state, key);
+      app.state = E.applyMove(app.state, key, undefined, { ms });
     } catch (e) {
       console.error(e);
       toast('That move is not allowed.');
@@ -431,13 +438,8 @@
     const cur = st.players[st.current];
     const handOwner = app.mode === 'local' ? st.current : app.me;
 
-    // Nothing is picked for you, except getting a marble out (or a Joker) with every option coming
-    // from home: that always uses the home marble closest to the middle, so it is picked right away.
     if (pend && pend.type === 'bonus') app.sel.card = pend.card;
-    if (!app.sel.pick && !app.sel.manual) {
-      const C = candidates().filter((mv) => mv.kind !== 'roll');
-      if (C.length && C.every((mv) => mv.from && mv.from.t === 'home')) app.sel.pick = st.current + '-' + C[0].m;
-    }
+    const fromHome = (() => { const C = candidates().filter((mv) => mv.kind !== 'roll'); return C.length > 0 && C.every((mv) => mv.from && mv.from.t === 'home'); })();
     // status line
     let status = '', sub = '';
     if (busy) {
@@ -453,7 +455,8 @@
       else if (pend.type === 'bonus') status = `${who}: you drew ${E.cardLabel(pend.card)}`, sub = 'You must play it now.';
       else if (pend.type === 'split') status = `${who}: ${pend.remaining} spaces of your 7 left`, sub = 'Pick a different marble for each part.';
       if (app.sel.card && !app.sel.kind) sub = 'Now pick what to do with it.';
-      else if (app.sel.card && app.sel.pick) sub = 'Now tap where it goes.';
+      else if (app.sel.card && fromHome && app.sel.kind && app.sel.kind.startsWith('joker')) sub = 'Now tap the marble to replace.';
+      else if (app.sel.card && (app.sel.pick || fromHome)) sub = 'Now tap where it goes.';
       else if (app.sel.card) sub = 'Now pick a marble, then where it goes.';
     } else {
       status = `Waiting for ${esc(cur.name)}`;
@@ -462,6 +465,8 @@
       if (pend && pend.type === 'bonus') sub = `${esc(cur.name)} drew ${E.cardLabel(pend.card)}`;
     }
     const myTurnNow = isMyTurn() && !busy;
+    // Yapper stat: time from when the player can act until they play (animations don't count)
+    if (myTurnNow) { if (!app.readyAt) app.readyAt = Date.now(); } else app.readyAt = 0;
     $('status').classList.toggle('myturn', myTurnNow);
     document.title = myTurnNow && app.mode !== 'local' ? '● Your turn · Marbles' : 'Marbles';
     $('status').innerHTML = `<span style="color:${COLOR_HEX[cur.color][1] === '#25252b' ? '#cfcfd8' : COLOR_HEX[cur.color][1]}">●</span> ${status}${sub ? `<small>${sub}</small>` : ''}`;
@@ -626,6 +631,31 @@
     const st = app.state;
     $('winActs').innerHTML = st && st.phase === 'over' ? overActionsHTML(st) : '';
     $('winSub').innerHTML = st && st.phase === 'over' ? standingsText(st) : '';
+    $('winStats').innerHTML = st && st.phase === 'over' ? statsHTML(st) : '';
+  }
+  // End-of-game awards, worded the way Matthew wrote them. Ties list every name, joined with " & ".
+  function statsHTML(st) {
+    if (!st.stats || st.stats.length !== st.players.length) return '';
+    const S = st.stats;
+    const names = (ids) => ids.map((i) => esc(st.players[i].name)).join(' &amp; ');
+    const top = (f) => {
+      const best = Math.max(...S.map(f));
+      return { best, ids: S.map((x, i) => i).filter((i) => f(S[i]) === best) };
+    };
+    const rows = [];
+    const add = (label, text) => rows.push(`<li><b>${label}:</b> ${text}</li>`);
+    const plural = (n, one, many) => (n === 1 ? one : many);
+    const m = top((x) => x.murdered);
+    add('Most Murdered', m.best > 0 ? `${names(m.ids)} ${m.ids.length > 1 ? 'were' : 'was'} murdered ${m.best} ${plural(m.best, 'time', 'times')}` : 'N/A');
+    const k = top((x) => x.kills);
+    add('Kill Hungry', k.best > 0 ? `${names(k.ids)} Killed ${k.best} ${plural(k.best, 'marble', 'marbles')}` : 'N/A');
+    const d = top((x) => x.spaces);
+    add('Distance Runner', d.best > 0 ? `${names(d.ids)} traversed ${d.best} ${plural(d.best, 'space', 'spaces')}` : 'N/A');
+    const y = top((x) => Math.round(x.ms / 6000) / 10);
+    add('Yapper', y.best > 0 ? `${names(y.ids)} wasted ${y.best} ${plural(y.best, 'minute', 'minutes')}` : 'N/A');
+    const peace = S.map((x, i) => i).filter((i) => S[i].kills === 0);
+    add('Pacifist', peace.length ? `${names(peace)} killed no marbles` : 'N/A');
+    return `<ul class="stats">${rows.join('')}</ul>`;
   }
   $('winClose').addEventListener('click', () => { $('winBox').hidden = true; });
 
@@ -668,9 +698,10 @@
     $('deck').querySelector('.stack').innerHTML = Array.from({ length: layersN }, (_, i) => `<div class="mcard back" style="--i:${i}"></div>`).join('');
     $('deckCount').textContent = count;
     // the discard pile stacks up the same way the deck does, with the last card played face up on top
-    const dn = st.discard.length;
-    const top = st.discard[dn - 1];
-    const under = dn ? Math.min(3, Math.ceil(dn / 12) - 1) : 0;
+    // starts empty each round, then builds one outlined card per card played, up to three behind the top
+    const dn = st.roundDiscard != null ? st.roundDiscard : st.discard.length;
+    const top = dn > 0 ? st.discard[st.discard.length - 1] : null;
+    const under = top ? Math.min(3, dn - 1) : 0;
     $('discard').innerHTML = top ? `<div class="stack">${Array.from({ length: under }, (_, i) => `<div class="mcard blank" style="--i:${i}"></div>`).join('')}<div class="top" style="--i:${under}">${miniCard(top)}</div></div>` : '';
   }
   function miniCard(card) {
@@ -1085,7 +1116,7 @@
     } else if (msg.t === 'move' && app.state) {
       const idx = app.state.players.findIndex((pl) => pl.token === token);
       if (idx !== app.state.current) return;
-      try { app.state = E.applyMove(app.state, String(msg.key)); } catch { send(conn, { t: 'error', msg: 'That move is not allowed.' }); }
+      try { app.state = E.applyMove(app.state, String(msg.key), undefined, { ms: Number(msg.ms) || 0 }); } catch { send(conn, { t: 'error', msg: 'That move is not allowed.' }); }
       afterStateChange();
     }
   }
@@ -1348,12 +1379,12 @@
     <h3>Turns and cards</h3>
     <p>Everyone rolls; the highest roll goes first and the player before them deals. Each round everyone gets 4 cards, and players take turns playing one card at a time, clockwise, until all cards are used. If you can make a move, you must, even if it hurts you. If none of your cards can move, you are skipped. When the deck runs low, all cards are shuffled back in.</p>
     <table>
-      <tr><th>Ace</th><td>Get a marble out, move 1, or roll the die</td></tr>
+      <tr><th>Ace</th><td>Get a marble out, or move 1</td></tr>
       <tr><th>2</th><td>Get a marble out or move 2, then draw a card and play it right away</td></tr>
       <tr><th>3, 5, 6, 8, 9, 10</th><td>Move that many spaces</td></tr>
       <tr><th>4</th><td>Move 4 spaces backward</td></tr>
       <tr><th>7</th><td>Move 7, or split the 7 between two or more marbles (each marble moves once, and the marble in the middle can't use it)</td></tr>
-      <tr><th>Jack</th><td>Swap any two marbles on the board, or roll the die</td></tr>
+      <tr><th>Jack</th><td>Move 11, swap any two marbles on the board, or roll the die</td></tr>
       <tr><th>Queen</th><td>Move 10 (Queen of clubs: 12), or roll the die</td></tr>
       <tr><th>King</th><td>Get a marble out, or roll the die</td></tr>
       <tr><th>Joker</th><td>Replace an opponent's marble on the board with one from your home, or roll the die</td></tr>

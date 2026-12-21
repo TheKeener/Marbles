@@ -43,11 +43,11 @@
   function cardKinds(card) {
     const r = rankOf(card);
     switch (r) {
-      case 'A': return [{ kind: 'out' }, { kind: 'move', n: 1 }, { kind: 'roll' }];
+      case 'A': return [{ kind: 'out' }, { kind: 'move', n: 1 }];
       case '2': return [{ kind: 'out', bonus: true }, { kind: 'move', n: 2, bonus: true }];
       case '4': return [{ kind: 'back', n: 4 }];
       case '7': return [{ kind: 'move', n: 7 }, { kind: 'split', n: 7 }];
-      case 'J': return [{ kind: 'swap' }, { kind: 'roll' }];
+      case 'J': return [{ kind: 'move', n: 11 }, { kind: 'swap' }, { kind: 'roll' }];
       case 'Q': return [{ kind: 'move', n: card === 'QC' ? 12 : 10 }, { kind: 'roll' }];
       case 'K': return [{ kind: 'out' }, { kind: 'roll' }];
       case 'JK': return [{ kind: 'joker' }, { kind: 'roll' }];
@@ -454,7 +454,20 @@
     const h = state.hands[p];
     const i = h.indexOf(card);
     if (i >= 0) h.splice(i, 1);
+    discardPlayed(state, card);
+  }
+  // A card played this round (from a hand, or drawn with a 2). roundDiscard drives the discard
+  // pile picture, which starts empty every round.
+  function discardPlayed(state, card) {
     state.discard.push(card);
+    state.roundDiscard = (state.roundDiscard || 0) + 1;
+  }
+
+  // ---------- end-of-game stats ----------
+  const newStats = (n) => Array.from({ length: n }, () => ({ kills: 0, murdered: 0, spaces: 0, ms: 0 }));
+  function statsOf(state) {
+    if (!state.stats || state.stats.length !== state.players.length) state.stats = newStats(state.players.length);
+    return state.stats;
   }
 
   const ORD = ['1st', '2nd', '3rd', '4th', '5th', '6th'];
@@ -516,17 +529,25 @@
 
   function noteKill(state) {
     if (state._killed) {
+      const st = statsOf(state);
+      st[state.current].kills++;
+      st[state._killed.p].murdered++;
       log(state, `  …and sent ${nameOf(state, state._killed.p)}'s marble back home`, { kill: true });
     }
     delete state._killed;
   }
 
   // Apply a move chosen by key. Returns the new state (does not mutate the input).
-  function applyMove(state0, key, rng = Math.random) {
+  // opts.ms: how long the player took to choose this move (measured on their screen, after animations).
+  function applyMove(state0, key, rng = Math.random, opts = {}) {
     const state = clone(state0);
     const p = state.current;
     const mv = legalMoves(state).find((x) => x.key === key);
     if (!mv) throw new Error('Illegal move');
+    const stats = statsOf(state);
+    const ms = Number(opts.ms);
+    if (ms > 0) stats[p].ms += Math.min(ms, 30 * 60e3);
+    if ((mv.kind === 'move' || mv.kind === 'back' || mv.kind === 'split') && mv.n > 0) stats[p].spaces += mv.n;
     const anim = mv.kind === 'roll' ? null
       : mv.kind === 'swap' ? { swap: [mv.a, mv.b] }
         : { p, m: mv.m, path: movePath(state, p, mv) };
@@ -534,7 +555,7 @@
 
     // Card bookkeeping
     if (mv.src === 'hand') removeFromHand(state, p, mv.card);
-    if (mv.src === 'bonus') { state.discard.push(mv.card); }
+    if (mv.src === 'bonus') discardPlayed(state, mv.card);
     if (mv.src === 'hand' || mv.src === 'bonus') state.pending = null;
 
     if (mv.kind === 'roll') {
@@ -584,7 +605,7 @@
         state.pending = { type: 'bonus', card: c };
         if (legalMoves(state).length === 0) {
           log(state, `  …but ${nameOf(state, p)} can't use it, so it is discarded`, { noMove: true });
-          state.discard.push(c);
+          discardPlayed(state, c);
           state.pending = null;
           return endTurn(state, rng);
         }
@@ -649,6 +670,7 @@
     const order = [];
     for (let i = 1; i <= n; i++) { const j = (state.dealer + i) % n; if (!isOut(state, j)) order.push(j); }
     for (let k = 0; k < 4; k++) for (const j of order) state.hands[j].push(state.deck.pop());
+    state.roundDiscard = 0;
     log(state, `Round ${state.round}: ${nameOf(state, state.dealer)} deals 4 cards to everyone`, { round: true, deal: order });
     for (const idx of order) {
       state.current = idx;
@@ -681,6 +703,8 @@
       log: [],
       lastRoll: null,
       lastMove: null,
+      stats: newStats(ps.length),
+      roundDiscard: 0,
     };
     // Roll-off for who goes first.
     let contenders = ps.map((_, i) => i);
