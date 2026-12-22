@@ -4,7 +4,7 @@
   const $ = (id) => document.getElementById(id);
   const PREFIX = 'cousins-marbles-v1-';
   // Bump with every release so a host and players on different cached versions get told to refresh.
-  const APP_VERSION = 5;
+  const APP_VERSION = 6;
   // Optional: ?peer=host:port uses a self-run PeerJS server instead of the free public one (for testing).
   const PEER_OPTS = (() => {
     const q = new URLSearchParams(location.search).get('peer');
@@ -19,8 +19,13 @@
     white: ['#ffffff', '#e9e6df', '#9c978c'],
     black: ['#6b6b74', '#25252b', '#050506'],
     blue: ['#a9dcff', '#3d8fd6', '#0f3a66'],
+    purple: ['#b266e8', '#4f007d', '#230038'],
+    pink: ['#ffd0ea', '#ff62b4', '#94195f'],
+    turquoise: ['#dcfffa', '#40e0d0', '#0b6f69'],
   };
-  const COLOR_NAME = { red: 'Red', yellow: 'Yellow', green: 'Green', white: 'White', black: 'Black', blue: 'Blue' };
+  const COLOR_NAME = { red: 'Red', yellow: 'Yellow', green: 'Green', white: 'White', black: 'Black', blue: 'Blue', purple: 'Purple', pink: 'Pink', turquoise: 'Turquoise' };
+  // these two are too dark to read as a small dot on the dark status panel
+  const STATUS_DOT = { black: '#cfcfd8', purple: '#a04fe0' };
   const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const store = {
     get(k) { try { return JSON.parse(localStorage.getItem(k)); } catch { return null; } },
@@ -40,14 +45,14 @@
     peer: null,
     conn: null,          // client -> host connection
     conns: new Map(),    // host: token -> connection
-    lobby: [],           // [{token, name, seat, online}]
+    lobby: [],           // [{token, name, color, online}]
     state: null,         // game state (full on host/local, redacted on client)
     me: -1,              // my player index in the game
     sel: { card: null, kind: null, pick: null },
     seenLog: 0,          // id of the newest log entry already shown; -1 = skip what is already in the log
     busy: false,         // an animation is playing; moves wait until it ends
     animNow: null,
-    localSeat: null,     // local setup: color picked for the next player
+    localColor: null,    // local setup: color picked for the next player
   };
   const settings = { anim: store.get('marbles.anim') };
   if (typeof settings.anim !== 'boolean') settings.anim = !matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -104,7 +109,7 @@
   let layers = null, drawnRot = null, drawnPlayers = null;
   function drawStatic() {
     const st = app.state;
-    const key = viewRot + '|' + st.players.map((p) => p.seat + p.name).join(',');
+    const key = viewRot + '|' + st.players.map((p) => p.seat + p.color + p.name).join(',');
     if (drawnRot === key) return;
     drawnRot = key;
     svg.textContent = '';
@@ -128,15 +133,18 @@
     for (let i = 0; i < 8; i++) { const a = (22.5 + 45 * i) * deg; pts.push((R * Math.cos(a)).toFixed(1) + ',' + (R * Math.sin(a)).toFixed(1)); }
     el('polygon', { points: pts.join(' '), fill: 'url(#wood)', stroke: '#4d2408', 'stroke-width': 6 }, svg);
     el('polygon', { points: pts.join(' '), fill: 'url(#grain)' }, svg);
+    // a player's color marks their seat; empty seats keep their original color
+    const seatColors = E.COLORS.slice();
+    for (const p of st.players) seatColors[p.seat] = p.color;
     const holes = el('g', {}, svg);
     const hole = (x, y, color) => {
       el('circle', { cx: x, cy: y, r: 11, class: 'hole' }, holes);
       if (color) el('circle', { cx: x, cy: y, r: 15, class: 'spot-ring', stroke: COLOR_HEX[color][1], opacity: .85 }, holes);
     };
-    for (let i = 0; i < E.TRACK; i++) hole(...trackXY(i), i % 14 === 9 ? E.COLORS[Math.floor(i / 14)] : null);
+    for (let i = 0; i < E.TRACK; i++) hole(...trackXY(i), i % 14 === 9 ? seatColors[Math.floor(i / 14)] : null);
     hole(0, 0);
     for (let k = 0; k < 6; k++) {
-      const c = E.COLORS[k];
+      const c = seatColors[k];
       for (let i = 0; i < 4; i++) { hole(...finXY(k, i), c); hole(...homeXY(k, i), c); }
     }
     // names just off the board, horizontal, with the edge nearest the board touching the line
@@ -469,7 +477,7 @@
     if (myTurnNow) { if (!app.readyAt) app.readyAt = Date.now(); } else app.readyAt = 0;
     $('status').classList.toggle('myturn', myTurnNow);
     document.title = myTurnNow && app.mode !== 'local' ? '● Your turn · Marbles' : 'Marbles';
-    $('status').innerHTML = `<span style="color:${COLOR_HEX[cur.color][1] === '#25252b' ? '#cfcfd8' : COLOR_HEX[cur.color][1]}">●</span> ${status}${sub ? `<small>${sub}</small>` : ''}`;
+    $('status').innerHTML = `<span style="color:${STATUS_DOT[cur.color] || COLOR_HEX[cur.color][1]}">●</span> ${status}${sub ? `<small>${sub}</small>` : ''}`;
 
     // hand
     const hand = handOwner >= 0 ? st.hands[handOwner] : [];
@@ -980,7 +988,7 @@
       return afterStateChange();
     }
     if (app.mode !== 'host' && app.mode !== 'local') return;
-    const players = st.players.map((p) => ({ token: p.token, name: p.name, seat: p.seat, wins: p.wins || 0 }));
+    const players = st.players.map((p) => ({ token: p.token, name: p.name, color: p.color, wins: p.wins || 0 }));
     $('winBox').hidden = true;
     if (act === 'again') {
       app.lobby = players.map((p) => Object.assign({}, app.lobby.find((l) => l.token === p.token) || {}, p));
@@ -1018,7 +1026,7 @@
 
   function hostSave() {
     if (app.mode !== 'host') return;
-    store.set('marbles.host', { code: app.code, lobby: app.lobby.map(({ token, name, seat, wins }) => ({ token, name, seat, wins })), state: app.state, at: Date.now() });
+    store.set('marbles.host', { code: app.code, lobby: app.lobby.map(({ token, name, color, wins }) => ({ token, name, color, wins })), state: app.state, at: Date.now() });
   }
 
   function hostBroadcast() {
@@ -1032,7 +1040,7 @@
         red.players = red.players.map(({ token: t, ...rest }) => rest);
         send(conn, { t: 'state', state: red, me: idx, v: APP_VERSION });
       } else {
-        send(conn, { t: 'lobby', lobby: app.lobby.map(({ name, seat, wins, token: t }) => ({ name, seat, wins, online: t === myToken || app.conns.has(t), you: t === token })) });
+        send(conn, { t: 'lobby', lobby: app.lobby.map(({ name, color, wins, token: t }) => ({ name, color, wins, online: t === myToken || app.conns.has(t), you: t === token })) });
       }
     }
     hostSave();
@@ -1095,9 +1103,7 @@
         if (app.state) { send(conn, { t: 'error', msg: 'That game has already started.' }); return; }
         if (app.lobby.length >= 6) { send(conn, { t: 'error', msg: 'That game is full.' }); return; }
         if (nameTaken(name, token)) { send(conn, { t: 'error', msg: `Someone in this game is already called ${name}. Change your name and press Join again.` }); return; }
-        const used = new Set(app.lobby.map((p) => p.seat));
-        const seat = [0, 3, 1, 4, 2, 5].find((s) => !used.has(s));
-        entry = { token, name, seat };
+        entry = { token, name, color: nextFreeColor() };
         app.lobby.push(entry);
       } else if (!app.state && !nameTaken(name, token)) entry.name = name;
       app.conns.set(token, conn);
@@ -1106,9 +1112,8 @@
     }
     const entry = app.lobby.find((p) => p.token === token);
     if (!entry || app.conns.get(token) !== conn) return;
-    if (msg.t === 'seat' && !app.state) {
-      const s = +msg.seat;
-      if (s >= 0 && s < 6 && !app.lobby.some((p) => p.seat === s)) entry.seat = s;
+    if (msg.t === 'color' && !app.state) {
+      if (E.ALL_COLORS.includes(msg.color) && !colorTaken(msg.color)) entry.color = msg.color;
       refreshHost();
     } else if (msg.t === 'vote' && app.state) {
       const idx = app.state.players.findIndex((pl) => pl.token === token);
@@ -1221,15 +1226,17 @@
         : 'You are in! The host will start the game once everyone has joined.';
     $('localAdd').hidden = !isLocal;
     const mine = app.lobby.find((p) => (isHost ? p.token === myToken : p.you));
-    const taken = new Map(app.lobby.map((p) => [p.seat, p]));
-    if (isLocal && (app.localSeat == null || taken.has(app.localSeat))) app.localSeat = nextFreeSeat();
-    $('seatPick').innerHTML = E.COLORS.map((c, s) => {
-        const owner = taken.get(s);
-        const meHere = isLocal ? s === app.localSeat && !owner : owner && mine && owner === mine;
-        return `<button class="seat" data-seat="${s}" aria-pressed="${meHere}" ${owner && !meHere ? 'disabled' : ''} style="background:radial-gradient(circle at 35% 30%, ${COLOR_HEX[c][0]}, ${COLOR_HEX[c][1]} 50%, ${COLOR_HEX[c][2]})" aria-label="${COLOR_NAME[c]}">${COLOR_NAME[c]}</button>`;
+    const taken = new Map(app.lobby.map((p) => [p.color, p]));
+    const full = isLocal && app.lobby.length >= E.SEATS; // nobody left to pick a color for
+    if (full) app.localColor = null;
+    else if (isLocal && (app.localColor == null || taken.has(app.localColor))) app.localColor = nextFreeColor();
+    $('seatPick').innerHTML = E.ALL_COLORS.map((c) => {
+        const owner = taken.get(c);
+        const meHere = isLocal ? c === app.localColor && !owner : owner && mine && owner === mine;
+        return `<button class="seat" data-color="${c}" aria-pressed="${meHere}" ${full || (owner && !meHere) ? 'disabled' : ''} style="background:radial-gradient(circle at 35% 30%, ${COLOR_HEX[c][0]}, ${COLOR_HEX[c][1]} 50%, ${COLOR_HEX[c][2]})" aria-label="${COLOR_NAME[c]}">${COLOR_NAME[c]}</button>`;
       }).join('');
-    const sorted = app.lobby.slice().sort((a, b) => a.seat - b.seat);
-    $('lobbyList').innerHTML = sorted.map((p) => `<li class="${p.online === false ? 'off' : ''}"><span class="dot" style="background:${COLOR_HEX[E.COLORS[p.seat]][1]}"></span>${esc(p.name)}${winsBadge(p.wins)}${(isHost ? p.token === myToken : p.you) ? ' (you)' : ''}<span class="meta">${COLOR_NAME[E.COLORS[p.seat]]}</span>${isLocal ? `<button class="ghost rm" data-rm="${esc(p.token)}" aria-label="Remove ${esc(p.name)}">✕</button>` : ''}</li>`).join('');
+    const sorted = E.seatPlayers(app.lobby); // listed in turn order
+    $('lobbyList').innerHTML = sorted.map((p) => `<li class="${p.online === false ? 'off' : ''}"><span class="dot" style="background:${COLOR_HEX[p.color][1]}"></span>${esc(p.name)}${winsBadge(p.wins)}${(isHost ? p.token === myToken : p.you) ? ' (you)' : ''}<span class="meta">${COLOR_NAME[p.color]}</span>${isLocal ? `<button class="ghost rm" data-rm="${esc(p.token)}" aria-label="Remove ${esc(p.name)}">✕</button>` : ''}</li>`).join('');
     $('lobbyList').querySelectorAll('.rm').forEach((b) => b.addEventListener('click', () => {
       app.lobby = app.lobby.filter((p) => p.token !== b.dataset.rm);
       renderLobby();
@@ -1243,13 +1250,13 @@
   $('seatPick').addEventListener('click', (e) => {
     const b = e.target.closest('.seat');
     if (!b || b.disabled) return;
-    const s = +b.dataset.seat;
-    if (app.mode === 'local') { app.localSeat = s; renderLobby(); $('localName').focus(); return; }
+    const c = b.dataset.color;
+    if (app.mode === 'local') { app.localColor = c; renderLobby(); $('localName').focus(); return; }
     if (app.mode === 'host') {
       const me = app.lobby.find((p) => p.token === myToken);
-      if (!app.lobby.some((p) => p.seat === s)) me.seat = s;
+      if (!colorTaken(c)) me.color = c;
       refreshHost();
-    } else if (app.mode === 'client') send(app.conn, { t: 'seat', seat: s, token: myToken });
+    } else if (app.mode === 'client') send(app.conn, { t: 'color', color: c, token: myToken });
   });
 
   $('localAddBtn').addEventListener('click', () => {
@@ -1257,23 +1264,22 @@
     if (app.lobby.length >= 6) return;
     if (nameTaken(name, null)) { $('lobbyMsg').textContent = `There's already a player called ${name}. Pick a different name.`; return; }
     $('lobbyMsg').textContent = '';
-    const used = new Set(app.lobby.map((p) => p.seat));
-    const seat = app.localSeat != null && !used.has(app.localSeat) ? app.localSeat : nextFreeSeat();
-    app.lobby.push({ token: 'local' + seat, name, seat });
-    app.localSeat = null;
+    const color = app.localColor != null && !colorTaken(app.localColor) ? app.localColor : nextFreeColor();
+    app.lobby.push({ token: 'local-' + color, name, color });
+    app.localColor = null;
     $('localName').value = '';
     renderLobby();
   });
-  function nextFreeSeat() {
-    const used = new Set(app.lobby.map((p) => p.seat));
-    const s = [0, 3, 1, 4, 2, 5].find((x) => !used.has(x));
-    return s == null ? null : s;
+  const colorTaken = (c) => app.lobby.some((p) => p.color === c);
+  // default color for a new player: always one of the six originals (with room for a player, one is free)
+  function nextFreeColor() {
+    return E.SEAT_ORDER.map((s) => E.COLORS[s]).find((c) => !colorTaken(c));
   }
   $('localName').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('localAddBtn').click(); });
 
   $('startGameBtn').addEventListener('click', () => {
     if (app.lobby.length < 2) return;
-    app.state = E.newGame(app.lobby.map((p) => ({ name: p.name, seat: p.seat, token: p.token, wins: p.wins || 0 })));
+    app.state = E.newGame(app.lobby.map((p) => ({ name: p.name, color: p.color, token: p.token, wins: p.wins || 0 })));
     app.seenLog = 0;
     afterStateChange();
   });
@@ -1300,7 +1306,7 @@
     if (needName()) return;
     reset();
     app.mode = 'host';
-    app.lobby = [{ token: myToken, name: myName(), seat: 0 }];
+    app.lobby = [{ token: myToken, name: myName(), color: nextFreeColor() }];
     startPeerHost(genCode());
   });
   $('resumeBtn').addEventListener('click', () => {
@@ -1308,10 +1314,11 @@
     if (!h) return;
     reset();
     app.mode = 'host';
-    app.lobby = h.lobby || [];
+    // rooms saved before version 6 stored a seat instead of a color
+    app.lobby = (h.lobby || []).map(({ seat, ...p }) => ({ ...p, color: p.color || E.COLORS[seat] }));
     app.state = h.state || null;
     app.seenLog = -1;
-    if (!app.lobby.some((p) => p.token === myToken)) app.lobby.push({ token: myToken, name: myName(), seat: 0 });
+    if (!app.lobby.some((p) => p.token === myToken)) app.lobby.push({ token: myToken, name: myName(), color: nextFreeColor() });
     startPeerHost(h.code, 0);
   });
   $('joinBtn').addEventListener('click', () => {
@@ -1342,7 +1349,7 @@
     $('winBox').hidden = true;
     $('banner').hidden = true;
     document.title = 'Marbles';
-    Object.assign(app, { mode: null, code: null, peer: null, conn: null, conns: new Map(), lobby: [], state: null, me: -1, sel: { card: null, kind: null, pick: null }, seenLog: 0, localSeat: null });
+    Object.assign(app, { mode: null, code: null, peer: null, conn: null, conns: new Map(), lobby: [], state: null, me: -1, sel: { card: null, kind: null, pick: null }, seenLog: 0, localColor: null });
     drawnRot = null;
   }
 
