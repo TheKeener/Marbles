@@ -20,6 +20,9 @@
   const ARM = 14;
   const TRACK = SEATS * ARM; // 84
   const COLORS = ['red', 'yellow', 'green', 'white', 'black', 'blue']; // clockwise order of seats
+  const EXTRA_COLORS = ['purple', 'pink', 'turquoise']; // no seat of their own; they take over an unchosen color's seat
+  const ALL_COLORS = COLORS.concat(EXTRA_COLORS);
+  const SEAT_ORDER = [0, 3, 1, 4, 2, 5]; // the order free seats get filled, so the first two sit opposite each other
 
   const entrySpot = (seat) => seat * ARM + 7;
   const exitSpot = (seat) => seat * ARM + 9;
@@ -682,9 +685,20 @@
     return newRound(state, rng, depth + 1);
   }
 
-  // players: [{name, seat}] in any order; seat = 0..5 (red, yellow, green, white, black, blue)
+  // Gives every player ({color, ...}) a seat and returns them in clockwise order. The six original colors
+  // always get their own seat; extra colors fill the seats left over. The result depends only on which
+  // colors are in play, so a rematch keeps everyone in the same place.
+  function seatPlayers(players) {
+    const used = new Set(players.map((p) => COLORS.indexOf(p.color)));
+    const free = SEAT_ORDER.filter((s) => !used.has(s));
+    const extras = EXTRA_COLORS.filter((c) => players.some((p) => p.color === c));
+    const seatOf = (c) => (COLORS.includes(c) ? COLORS.indexOf(c) : free[extras.indexOf(c)]);
+    return players.map((p) => Object.assign({}, p, { seat: seatOf(p.color) })).sort((a, b) => a.seat - b.seat);
+  }
+
+  // players: [{name, color}] in any order, each with a different color from ALL_COLORS
   function newGame(players, rng = Math.random) {
-    const ps = players.slice().sort((a, b) => a.seat - b.seat).map((pl) => Object.assign({}, pl, { color: COLORS[pl.seat], wins: pl.wins || 0 }));
+    const ps = seatPlayers(players).map((pl) => Object.assign(pl, { wins: pl.wins || 0 }));
     const state = {
       v: 1,
       gameId: Math.random().toString(36).slice(2, 10),
@@ -731,7 +745,7 @@
   }
 
   const api = {
-    SEATS, ARM, TRACK, COLORS, CORNERS,
+    SEATS, ARM, TRACK, COLORS, ALL_COLORS, SEAT_ORDER, CORNERS, seatPlayers,
     entrySpot, exitSpot, isCorner,
     newDeck, rankOf, suitOf, cardKinds, cardLabel,
     locKey, sameLoc,
