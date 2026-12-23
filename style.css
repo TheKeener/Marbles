@@ -265,3 +265,16 @@ nav { flex-wrap: wrap; justify-content: flex-end; }
 .stats { list-style: none; padding: 10px 12px; margin: 10px 0 4px; text-align: left; background: rgba(0,0,0,.25); border-radius: 12px; display: grid; gap: 4px; font-size: 16px; line-height: 1.3; }
 .stats b { color: var(--accent); }
 @media (max-width: 600px) { .stats { font-size: 14px; padding: 8px 10px; } }
+
+/* room controls: forfeit, vote to remove, host handover, watchers */
+.room:empty { display: none; }
+.room .hint { margin: 2px 0; font-size: 15px; }
+.row.tight { margin-top: 4px; gap: 6px; }
+button.mini { min-height: 32px; padding: 2px 12px; font-size: 14px; border-radius: 10px; }
+.plist li button.mini { margin-left: 8px; flex: none; }
+.plist .kickv { margin-left: 8px; font-size: 13px; color: var(--muted); white-space: nowrap; }
+.plist .gone { color: #ff8a80; }
+.hosttag { font-size: 12px; font-weight: 700; color: #10281e; background: var(--muted); border-radius: 6px; padding: 0 5px; vertical-align: 1px; }
+.plist li { flex-wrap: wrap; }
+.plist li button.mini, .plist .kickv { margin-left: auto; }
+.plist .meta + button.mini, .plist .meta + .kickv { margin-left: auto; }
