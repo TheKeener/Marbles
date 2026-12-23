@@ -4,7 +4,7 @@
   const $ = (id) => document.getElementById(id);
   const PREFIX = 'cousins-marbles-v1-';
   // Bump with every release so a host and players on different cached versions get told to refresh.
-  const APP_VERSION = 6;
+  const APP_VERSION = 7;
   // Optional: ?peer=host:port uses a self-run PeerJS server instead of the free public one (for testing).
   const PEER_OPTS = (() => {
     const q = new URLSearchParams(location.search).get('peer');
@@ -18,7 +18,7 @@
     green: ['#8fe3a0', '#2f9a4a', '#0f3d1b'],
     white: ['#ffffff', '#e9e6df', '#9c978c'],
     black: ['#6b6b74', '#25252b', '#050506'],
-    blue: ['#a9dcff', '#3d8fd6', '#0f3a66'],
+    blue: ['#7fb2f0', '#1f5cb8', '#08245a'],
     purple: ['#b266e8', '#4f007d', '#230038'],
     pink: ['#ffd0ea', '#ff62b4', '#94195f'],
     turquoise: ['#dcfffa', '#40e0d0', '#0b6f69'],
@@ -661,6 +661,11 @@
     add('Distance Runner', d.best > 0 ? `${names(d.ids)} traversed ${d.best} ${plural(d.best, 'space', 'spaces')}` : 'N/A');
     const y = top((x) => Math.round(x.ms / 6000) / 10);
     add('Yapper', y.best > 0 ? `${names(y.ids)} wasted ${y.best} ${plural(y.best, 'minute', 'minutes')}` : 'N/A');
+    // hidden award: only shows when someone holds (or shares) all four awards above, which also
+    // means they killed at least once, so they can't be a Pacifist
+    const all4 = [m, k, d, y].every((a) => a.best > 0)
+      ? S.map((x, i) => i).filter((i) => [m, k, d, y].every((a) => a.ids.includes(i))) : [];
+    if (all4.length) add('Overachiever', `${names(all4)} won every award but Pacifist`);
     const peace = S.map((x, i) => i).filter((i) => S[i].kills === 0);
     add('Pacifist', peace.length ? `${names(peace)} killed no marbles` : 'N/A');
     return `<ul class="stats">${rows.join('')}</ul>`;
