@@ -474,7 +474,8 @@
   }
 
   const ORD = ['1st', '2nd', '3rd', '4th', '5th', '6th'];
-  const isOut = (state, p) => (state.places || []).includes(p);
+  // out of this game: finished (has a place) or forfeited/removed
+  const isOut = (state, p) => (state.places || []).includes(p) || (state.forfeited || []).includes(p);
   const activePlayers = (state) => state.players.map((_, i) => i).filter((i) => !isOut(state, i));
 
   // Returns false (keep going), 'next' (player finished, play moves on) or 'over' (game paused or finished).
@@ -552,7 +553,7 @@
     if (ms > 0) stats[p].ms += Math.min(ms, 30 * 60e3);
     if ((mv.kind === 'move' || mv.kind === 'back' || mv.kind === 'split') && mv.n > 0) stats[p].spaces += mv.n;
     const anim = mv.kind === 'roll' ? null
-      : mv.kind === 'swap' ? { swap: [mv.a, mv.b] }
+      : mv.kind === 'swap' ? { swap: [mv.a, mv.b], by: p }
         : { p, m: mv.m, path: movePath(state, p, mv) };
     state.lastMove = { p, from: mv.from || null, to: mv.to || null, kind: mv.kind };
 
@@ -627,7 +628,7 @@
     const v = rollDie(rng);
     state.lastRoll = { p, value: v, n: (state.lastRoll && state.lastRoll.n || 0) + 1 };
     state.pending = { type: 'dice', value: v };
-    log(state, `${nameOf(state, p)} rolled a ${v}`, { roll: v });
+    log(state, `${nameOf(state, p)} rolled a ${v}`, { roll: v, p });
     if (legalMoves(state).length === 0) {
       log(state, `  …${nameOf(state, p)} has no valid move for a ${v}`, { noMove: true });
       state.pending = null;
@@ -696,6 +697,59 @@
     return players.map((p) => Object.assign({}, p, { seat: seatOf(p.color) })).sort((a, b) => a.seat - b.seat);
   }
 
+  // A player leaves the game (forfeits, or the others voted them out). Their marbles leave the
+  // board, their cards go to the discard pile, and play carries on without them. If only one
+  // player is left, that player takes the next place and the game ends.
+  function forfeit(state0, p, rng = Math.random, why) {
+    const state = clone(state0);
+    if (p < 0 || p >= state.players.length || isOut(state, p) || state.final) return state;
+    state.forfeited = (state.forfeited || []).concat([p]);
+    state.marbles[p] = state.marbles[p].map(() => ({ t: 'gone' }));
+    state.discard.push(...state.hands[p]);
+    state.hands[p] = [];
+    if (state.kickVotes) delete state.kickVotes[p];
+    log(state, why === 'kick' ? `${nameOf(state, p)} was removed from the game by vote` : `${nameOf(state, p)} forfeited`, { bad: true, forfeit: p });
+    const left = activePlayers(state);
+    if (left.length <= 1) {
+      state.places = state.places || [];
+      if (left.length === 1) {
+        const w = left[0];
+        state.places.push(w);
+        const place = state.places.length;
+        if (place === 1) {
+          state.winner = w;
+          state.players[w].wins = (state.players[w].wins || 0) + 1;
+          log(state, `${nameOf(state, w)} is the last one left and wins! (1st place)`, { win: true, place, p: w });
+        } else log(state, `${nameOf(state, w)} finishes in ${ORD[place - 1]} place`, { place, p: w });
+      }
+      state.pending = null;
+      state.phase = 'over';
+      state.final = true;
+      state.canContinue = false;
+      return state;
+    }
+    if (state.phase === 'over' && state.canContinue) {
+      // waiting on "keep playing" votes: one fewer player to wait for
+      if (left.every((q) => state.votes.includes(q))) return voteContinue(state, left[0], rng);
+      return state;
+    }
+    if (state.phase === 'play' && state.current === p) return endTurn(state, rng);
+    return state;
+  }
+
+  // Vote to remove a player (used when they have dropped off). `needed` lists every player whose
+  // vote is required; when all of them have voted, the player is removed.
+  function voteKick(state0, voter, target, needed, rng = Math.random) {
+    const state = clone(state0);
+    if (isOut(state, target) || voter === target) return state;
+    state.kickVotes = state.kickVotes || {};
+    const v = state.kickVotes[target] || [];
+    if (!v.includes(voter)) v.push(voter);
+    state.kickVotes[target] = v;
+    if (needed.every((q) => q === target || v.includes(q))) return forfeit(state, target, rng, 'kick');
+    return state;
+  }
+
   // players: [{name, color}] in any order, each with a different color from ALL_COLORS
   function newGame(players, rng = Math.random) {
     const ps = seatPlayers(players).map((pl) => Object.assign(pl, { wins: pl.wins || 0 }));
@@ -750,6 +804,7 @@
     newDeck, rankOf, suitOf, cardKinds, cardLabel,
     locKey, sameLoc,
     forwardDests, backwardDests, legalMoves, applyMove, voteContinue, newGame, redact, clone, movePath, ORD,
+    forfeit, voteKick, isOut,
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.MarblesEngine = api;
