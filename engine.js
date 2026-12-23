@@ -2,8 +2,9 @@
  * Marbles game rules engine.
  * Pure logic, no DOM. Works in the browser (window.MarblesEngine) and in Node (module.exports).
  *
- * Board model (6-player octagon board):
- *   - 84 track spots, numbered clockwise. Arm k (seat k) owns spots 14k .. 14k+13:
+ * Board model: one arm per seat, on a board with 4, 6 or 8 seats (state.size; games saved before
+ * there was a choice have no size and use 6).
+ *   - 14 track spots per arm (56, 84 or 112), numbered clockwise. Arm k (seat k) owns spots 14k .. 14k+13:
  *       14k      inner corner (shared between arm k-1 and arm k, closest to the middle)
  *       14k+1-5  line going outward
  *       14k+6-8  the three spots across the tip of the arm (14k+7 leads into the finish)
@@ -16,18 +17,23 @@
 (function (root) {
   'use strict';
 
-  const SEATS = 6;
+  const SIZES = [4, 6, 8]; // board sizes, by number of seats
+  const DEFAULT_SIZE = 6;
+  const MAX_PLAYERS = 8;
   const ARM = 14;
-  const TRACK = SEATS * ARM; // 84
-  const COLORS = ['red', 'yellow', 'green', 'white', 'black', 'blue']; // clockwise order of seats
-  const EXTRA_COLORS = ['purple', 'pink', 'turquoise']; // no seat of their own; they take over an unchosen color's seat
-  const ALL_COLORS = COLORS.concat(EXTRA_COLORS);
-  const SEAT_ORDER = [0, 3, 1, 4, 2, 5]; // the order free seats get filled, so the first two sit opposite each other
+  // Colors in clockwise order. A board with N seats has the first N as its own colors; the rest are extras.
+  const COLORS = ['red', 'yellow', 'green', 'white', 'black', 'blue', 'purple', 'pink', 'turquoise'];
+  // the order free seats get filled, so the first two sit opposite each other
+  const SEAT_ORDER = { 4: [0, 2, 1, 3], 6: [0, 3, 1, 4, 2, 5], 8: [0, 4, 2, 6, 1, 5, 3, 7] };
 
+  const sizeOf = (state) => (SIZES.includes(state.size) ? state.size : DEFAULT_SIZE);
+  const trackLen = (state) => sizeOf(state) * ARM;
+  const cornersOf = (state) => Array.from({ length: sizeOf(state) }, (_, k) => k * ARM);
+  // the smallest board that seats n players
+  const sizeFor = (n) => SIZES.find((z) => z >= n) || MAX_PLAYERS;
   const entrySpot = (seat) => seat * ARM + 7;
   const exitSpot = (seat) => seat * ARM + 9;
   const isCorner = (i) => i % ARM === 0;
-  const CORNERS = Array.from({ length: SEATS }, (_, k) => k * ARM);
   const mod = (a, n) => ((a % n) + n) % n;
 
   // ---------- cards ----------
@@ -96,7 +102,7 @@
   // All forward destinations for player p's marble at `from` moving exactly n spaces.
   // Returns [{to, via}] where via is 'track' | 'finish' | 'center' | 'through'.
   function forwardDests(state, p, from, n) {
-    const seat = state.players[p].seat;
+    const seat = state.players[p].seat, TRACK = trackLen(state), CORNERS = cornersOf(state);
     const out = [];
     if (n <= 0) return out;
     if (from.t === 'home') return out;
@@ -169,6 +175,7 @@
   // inner corner. A 4 never goes into a finish.
   function backwardDests(state, p, from, n) {
     if (from.t !== 'track' || n <= 0) return [];
+    const TRACK = trackLen(state), CORNERS = cornersOf(state);
     const start = from.i;
     const out = [];
     let blockedAt = Infinity;
@@ -363,7 +370,7 @@
   // ---------- move paths (for animation) ----------
   // The spots a marble passes through, one hop at a time, ending at mv.to.
   function movePath(state, p, mv) {
-    const seat = state.players[p].seat;
+    const TRACK = trackLen(state);
     const from = mv.from, to = mv.to, n = mv.n;
     const T = (i) => ({ t: 'track', i: mod(i, TRACK) });
     if (mv.kind === 'out' || mv.kind === 'joker' || mv.kind === 'swap' || !from || !to) return to ? [to] : [];
@@ -473,7 +480,7 @@
     return state.stats;
   }
 
-  const ORD = ['1st', '2nd', '3rd', '4th', '5th', '6th'];
+  const ORD = ['1st', '2nd', '3rd', '4th', '5th', '6th', '7th', '8th'];
   // out of this game: finished (has a place) or forfeited/removed
   const isOut = (state, p) => (state.places || []).includes(p) || (state.forfeited || []).includes(p);
   const activePlayers = (state) => state.players.map((_, i) => i).filter((i) => !isOut(state, i));
@@ -569,7 +576,7 @@
 
     if (mv.kind === 'split') {
       applyRaw(state, p, mv);
-      log(state, describe(state, p, mv), { moved: true, anim: withKill(anim, state) });
+      log(state, describe(state, p, mv), { moved: true, anim: withResult(anim, state, p, mv) });
       noteKill(state);
       const w0 = checkWin(state, p);
       if (w0 === 'over') return state;
@@ -586,7 +593,7 @@
     }
 
     applyRaw(state, p, mv);
-    log(state, describe(state, p, mv), { moved: true, anim: withKill(anim, state) });
+    log(state, describe(state, p, mv), { moved: true, joker: mv.kind === 'joker' || undefined, anim: withResult(anim, state, p, mv) });
     noteKill(state);
     const w = checkWin(state, p);
     if (w === 'over') return state;
@@ -619,8 +626,11 @@
     return endTurn(state, rng);
   }
 
-  function withKill(anim, state) {
+  // What the move led to, for the animation and sounds: a marble killed, or (fin) a marble that just
+  // got into the finish and how many are in there now.
+  function withResult(anim, state, p, mv) {
     if (anim && state._killed) anim.killed = state._killed;
+    if (anim && mv.to && mv.to.t === 'fin' && mv.from.t !== 'fin') anim.fin = state.marbles[p].filter((l) => l.t === 'fin').length;
     return anim;
   }
 
@@ -686,15 +696,34 @@
     return newRound(state, rng, depth + 1);
   }
 
-  // Gives every player ({color, ...}) a seat and returns them in clockwise order. The six original colors
-  // always get their own seat; extra colors fill the seats left over. The result depends only on which
-  // colors are in play, so a rematch keeps everyone in the same place.
-  function seatPlayers(players) {
-    const used = new Set(players.map((p) => COLORS.indexOf(p.color)));
-    const free = SEAT_ORDER.filter((s) => !used.has(s));
-    const extras = EXTRA_COLORS.filter((c) => players.some((p) => p.color === c));
-    const seatOf = (c) => (COLORS.includes(c) ? COLORS.indexOf(c) : free[extras.indexOf(c)]);
-    return players.map((p) => Object.assign({}, p, { seat: seatOf(p.color) })).sort((a, b) => a.seat - b.seat);
+  // Gives every player ({color, ...}) a seat and returns them in clockwise order. Players go around
+  // in the order of their colors (extra colors take the place of a board color nobody chose) and are
+  // spread as evenly as the board allows, with as many as possible sitting at their own color. The
+  // result depends only on the colors in play and the board, so a rematch keeps everyone in place.
+  function seatPlayers(players, size = DEFAULT_SIZE) {
+    const n = players.length;
+    if (n > size) throw new Error('Too many players for this board');
+    const at = (c) => COLORS.indexOf(c);
+    const used = new Set(players.map((p) => at(p.color)));
+    const free = SEAT_ORDER[size].filter((s) => !used.has(s));
+    const extras = COLORS.slice(size).filter((c) => used.has(at(c)));
+    const place = (c) => (at(c) < size ? at(c) : free[extras.indexOf(c)]);
+    const ring = players.slice().sort((a, b) => place(a.color) - place(b.color));
+    let best = null, bestHome = -1;
+    for (let r = 0; r < size; r++) {
+      const seats = ring.map((_, i) => (Math.floor((i * size) / n) + r) % size);
+      const home = seats.filter((s, i) => s === place(ring[i].color)).length;
+      if (home > bestHome) { best = seats; bestHome = home; }
+    }
+    return ring.map((p, i) => Object.assign({}, p, { seat: best[i] })).sort((a, b) => a.seat - b.seat);
+  }
+  // The color painted at each seat: the player's, or for an empty seat its own color if nobody has it.
+  function seatColors(players, size = DEFAULT_SIZE) {
+    const out = Array(size).fill(null);
+    for (const p of players) out[p.seat] = p.color;
+    for (let k = 0; k < size; k++) if (!out[k] && !out.includes(COLORS[k])) out[k] = COLORS[k];
+    for (let k = 0; k < size; k++) if (!out[k]) out[k] = COLORS.find((c) => !out.includes(c));
+    return out;
   }
 
   // A player leaves the game (forfeits, or the others voted them out). Their marbles leave the
@@ -750,11 +779,12 @@
     return state;
   }
 
-  // players: [{name, color}] in any order, each with a different color from ALL_COLORS
-  function newGame(players, rng = Math.random) {
-    const ps = seatPlayers(players).map((pl) => Object.assign(pl, { wins: pl.wins || 0 }));
+  // players: [{name, color}] in any order, each with a different color from COLORS; size: seats on the board
+  function newGame(players, rng = Math.random, size = DEFAULT_SIZE) {
+    const ps = seatPlayers(players, size).map((pl) => Object.assign(pl, { wins: pl.wins || 0 }));
     const state = {
       v: 1,
+      size,
       gameId: Math.random().toString(36).slice(2, 10),
       places: [],
       players: ps,
@@ -799,7 +829,7 @@
   }
 
   const api = {
-    SEATS, ARM, TRACK, COLORS, ALL_COLORS, SEAT_ORDER, CORNERS, seatPlayers,
+    SIZES, DEFAULT_SIZE, MAX_PLAYERS, ARM, COLORS, SEAT_ORDER, sizeOf, trackLen, cornersOf, sizeFor, seatPlayers, seatColors,
     entrySpot, exitSpot, isCorner,
     newDeck, rankOf, suitOf, cardKinds, cardLabel,
     locKey, sameLoc,

@@ -1,10 +1,11 @@
 /* Marbles: board drawing, table UI and browser-to-browser multiplayer (PeerJS). */
 {
   const E = window.MarblesEngine;
+  const SFX = window.MarblesSound;
   const $ = (id) => document.getElementById(id);
   const PREFIX = 'cousins-marbles-v1-';
   // Bump with every release so a host and players on different cached versions get told to refresh.
-  const APP_VERSION = 8;
+  const APP_VERSION = 9;
   // Optional: ?peer=host:port uses a self-run PeerJS server instead of the free public one (for testing).
   const PEER_OPTS = (() => {
     const q = new URLSearchParams(location.search).get('peer');
@@ -52,6 +53,7 @@
     seenLog: 0,          // id of the newest log entry already shown; -1 = skip what is already in the log
     busy: false,         // an animation is playing; moves wait until it ends
     animNow: null,
+    size: E.DEFAULT_SIZE, // board for the next game: 4, 6 or 8 seats (a running game keeps its own, state.size)
     localColor: null,    // local setup: color picked for the next player
   };
   const settings = { anim: store.get('marbles.anim') };
@@ -78,18 +80,37 @@
     const vx = -uy, vy = ux; // perpendicular (90° clockwise on screen)
     return [ux * along + vx * lateral, uy * along + vy * lateral];
   }
-  const armAngle = (k) => 90 + 60 * k;
-  const A0 = 4 * S * Math.cos(30 * deg); // distance along the arm axis to an inner corner
+  // Everything that differs between the 4, 6 and 8 boards. arm: distance along an arm's axis to where
+  // its spots start; corner: distance from the middle to an inner corner; home: first home spot;
+  // sides/R: the wooden outline; edge: middle to a flat side, outline included; half/top/bottom: the picture frame.
+  const BOARDS = {
+    4: { arm: 2 * S, home: 6.3 * S, sides: 4, R: 11.6 * S, edge: 331, half: 418, top: -461, nameRow: 32 },
+    6: { arm: 4 * S * Math.cos(30 * deg), home: 7.1 * S, sides: 8, R: 462, edge: 430, half: 470, top: -545 },
+    8: { home: 7.95 * S, sides: 8, R: 12.05 * S, edge: 448, half: 490, top: -563 },
+  };
+  for (const n of [4, 6, 8]) {
+    const b = BOARDS[n], h = 180 / n;
+    b.step = 360 / n;
+    b.bottom = b.edge + 40;
+    if (n < 8) b.corner = b.arm / Math.cos(h * deg);
+    else {
+      // eight arms would crowd each other near the middle, so they sit further out
+      b.arm = (0.5 * S + 2 * S * Math.cos(h * deg)) / Math.sin(h * deg) - S;
+      b.corner = (b.arm + S) * Math.cos(h * deg) + 2 * S * Math.sin(h * deg) - 0.866 * S;
+    }
+  }
+  let geo = BOARDS[6]; // the board being drawn; render() keeps it matched to the game
+  const armAngle = (k) => 90 + geo.step * k;
   function trackXY(i) {
     const k = Math.floor(i / 14), j = i % 14, th = armAngle(k);
-    if (j === 0) return polar(th, A0, -2 * S);
-    if (j <= 5) return polar(th, A0 + j * S, -2 * S);
-    if (j <= 8) return polar(th, A0 + 5 * S, -2 * S + (j - 5) * S);
-    return polar(th, A0 + (14 - j) * S, 2 * S);
+    if (j === 0) return polar(th - geo.step / 2, geo.corner, 0);
+    if (j <= 5) return polar(th, geo.arm + j * S, -2 * S);
+    if (j <= 8) return polar(th, geo.arm + 5 * S, -2 * S + (j - 5) * S);
+    return polar(th, geo.arm + (14 - j) * S, 2 * S);
   }
   // Lateral -2S is the side facing the previous arm (where corner 14k sits); +2S faces the next arm.
-  const finXY = (seat, i) => polar(armAngle(seat), A0 + 4 * S - i * S, 0);
-  const homeXY = (seat, i) => polar(armAngle(seat) + 30, 7.1 * S + i * S, 0);
+  const finXY = (seat, i) => polar(armAngle(seat), geo.arm + 4 * S - i * S, 0);
+  const homeXY = (seat, i) => polar(armAngle(seat) + geo.step / 2, geo.home + i * S, 0);
   function locXY(p, loc, homeIdx) {
     const seat = app.state.players[p].seat;
     if (loc.t === 'track') return trackXY(loc.i);
@@ -110,7 +131,8 @@
   let layers = null, drawnRot = null, drawnPlayers = null;
   function drawStatic() {
     const st = app.state;
-    const key = viewRot + '|' + st.players.map((p) => p.seat + p.color + p.name).join(',');
+    const size = E.sizeOf(st);
+    const key = size + '|' + viewRot + '|' + st.players.map((p) => p.seat + p.color + p.name).join(',');
     if (drawnRot === key) return;
     drawnRot = key;
     svg.textContent = '';
@@ -128,23 +150,21 @@
       el('stop', { offset: '.45', 'stop-color': COLOR_HEX[c][1] }, g);
       el('stop', { offset: '1', 'stop-color': COLOR_HEX[c][2] }, g);
     }
-    // octagon board
-    const R = 462;
+    // the wooden board: a square for 4, an octagon for 6 and 8, always standing on a flat side
     const pts = [];
-    for (let i = 0; i < 8; i++) { const a = (22.5 + 45 * i) * deg; pts.push((R * Math.cos(a)).toFixed(1) + ',' + (R * Math.sin(a)).toFixed(1)); }
+    for (let i = 0; i < geo.sides; i++) { const a = (360 / geo.sides) * (i + 0.5) * deg; pts.push((geo.R * Math.cos(a)).toFixed(1) + ',' + (geo.R * Math.sin(a)).toFixed(1)); }
     el('polygon', { points: pts.join(' '), fill: 'url(#wood)', stroke: '#4d2408', 'stroke-width': 6 }, svg);
     el('polygon', { points: pts.join(' '), fill: 'url(#grain)' }, svg);
-    // a player's color marks their seat; empty seats keep their original color
-    const seatColors = E.COLORS.slice();
-    for (const p of st.players) seatColors[p.seat] = p.color;
+    // a player's color marks their seat; empty seats show a color nobody has
+    const seatColors = E.seatColors(st.players, size);
     const holes = el('g', {}, svg);
     const hole = (x, y, color) => {
       el('circle', { cx: x, cy: y, r: 11, class: 'hole' }, holes);
       if (color) el('circle', { cx: x, cy: y, r: 15, class: 'spot-ring', stroke: COLOR_HEX[color][1], opacity: .85 }, holes);
     };
-    for (let i = 0; i < E.TRACK; i++) hole(...trackXY(i), i % 14 === 9 ? seatColors[Math.floor(i / 14)] : null);
+    for (let i = 0; i < E.trackLen(st); i++) hole(...trackXY(i), i % 14 === 9 ? seatColors[Math.floor(i / 14)] : null);
     hole(0, 0);
-    for (let k = 0; k < 6; k++) {
+    for (let k = 0; k < size; k++) {
       const c = seatColors[k];
       for (let i = 0; i < 4; i++) { hole(...finXY(k, i), c); hole(...homeXY(k, i), c); }
     }
@@ -165,16 +185,16 @@
   }
 
   // ---------------- board frame: names, piles and the banner strip ----------------
-  const BOARD_EDGE = 430;                    // apothem of the octagon (plus its outline)
   const PILE_W = 64, PILE_H = 90, PILE_GAP = 14, LABEL_H = 44;
-  const TOP_Y = -545;                        // the band above the board holds the deck, discard and pop-ups
-  let frame = { x0: -470, x1: 470, y0: TOP_Y, y1: 470 };
-  // true when the box stays clear of the octagon (checked against each of its 8 edge directions)
+  // the band above the board (from geo.top down to the board) holds the deck, discard and pop-ups
+  const baseFrame = () => ({ x0: -geo.half, x1: geo.half, y0: geo.top, y1: geo.bottom });
+  let frame = baseFrame();
+  // true when the box stays clear of the board (checked against each of its edge directions)
   function clearOfBoard(x0, y0, x1, y1, margin) {
-    for (let k = 0; k < 8; k++) {
-      const a = 45 * k * deg, nx = Math.cos(a), ny = Math.sin(a);
+    for (let k = 0; k < geo.sides; k++) {
+      const a = (360 / geo.sides) * k * deg, nx = Math.cos(a), ny = Math.sin(a);
       const lo = Math.min(nx * x0 + ny * y0, nx * x1 + ny * y0, nx * x0 + ny * y1, nx * x1 + ny * y1);
-      if (lo >= BOARD_EDGE + margin) return true;
+      if (lo >= geo.edge + margin) return true;
     }
     return false;
   }
@@ -185,9 +205,19 @@
       let w = 0, h = 0;
       try { const bb = n.t.getBBox(); w = bb.width; h = bb.height * 0.8; } catch { /* not rendered yet */ }
       if (!w) { w = n.t.textContent.length * 12.5; h = 26; }
-      const a = (armAngle(n.seat) + 30 + viewRot) * deg, ux = Math.cos(a), uy = Math.sin(a);
+      const a = (armAngle(n.seat) + geo.step / 2 + viewRot) * deg, ux = Math.cos(a), uy = Math.sin(a);
       const right = ux > 0.01, left = ux < -0.01;
       let box = null;
+      if (geo.sides === 4) {
+        // square board: names go above and below it, over the home marbles, clear of the deck and discard
+        const x = Math.max(6 * S, w + 10), y = (uy < 0 ? -1 : 1) * (geo.edge + 5 + h / 2);
+        box = { x0: right ? x - w : -x, x1: right ? x : w - x, y0: y - h / 2, y1: y + h / 2, py: y };
+        n.t.setAttribute('x', right ? x : -x);
+        n.t.setAttribute('y', y);
+        n.t.setAttribute('text-anchor', right ? 'end' : 'start');
+        boxes.push(box);
+        continue;
+      }
       for (let d = 360; d < 700; d += 2) {
         const px = ux * d, py = uy * d;
         const x0 = right ? px : left ? px - w : px - w / 2;
@@ -199,7 +229,7 @@
       n.t.setAttribute('text-anchor', right ? 'start' : left ? 'end' : 'middle');
       boxes.push(box);
     }
-    const f = { x0: -470, x1: 470, y0: TOP_Y, y1: 470 };
+    const f = baseFrame();
     for (const b of boxes) { f.x0 = Math.min(f.x0, b.x0 - 12); f.x1 = Math.max(f.x1, b.x1 + 12); f.y1 = Math.max(f.y1, b.y1 + 10); }
     // keep the deck column (deck, its label and the die) and the discard column clear of names
     for (let i = 0; i < 3; i++) {
@@ -236,7 +266,7 @@
     Object.assign($('pileR').style, { left: rx + 'px', top: dy + 'px', width: PILE_W * s + 'px' });
     // pop-ups sit in the band above the board, centered between the deck and the discard
     const left = dx + PILE_W * s, right = rx;
-    const [, bandTop] = px(0, frame.y0 + 6), [, bandBot] = px(0, -BOARD_EDGE - 8);
+    const [, bandTop] = px(0, frame.y0 + 6), [, bandBot] = px(0, -geo.edge - 8 - (geo.nameRow || 0));
     const bn = $('banner');
     Object.assign(bn.style, {
       left: (left + right) / 2 + 'px', top: (bandTop + bandBot) / 2 + 'px',
@@ -438,7 +468,8 @@
     if (!st) return;
     // rotate so that I sit at the bottom (local games: keep red at the bottom)
     const meSeat = app.mode === 'local' || app.me < 0 ? 0 : st.players[app.me].seat;
-    viewRot = -60 * meSeat;
+    geo = BOARDS[E.sizeOf(st)];
+    viewRot = -geo.step * meSeat;
     drawStatic();
     layoutFrame();
     ingestLog();
@@ -482,7 +513,7 @@
     // Yapper stat: time from when the player can act until they play (animations don't count)
     if (myTurnNow) { if (!app.readyAt) app.readyAt = Date.now(); } else app.readyAt = 0;
     $('status').classList.toggle('myturn', myTurnNow);
-    document.title = myTurnNow && app.mode !== 'local' ? '● Your turn · Marbles' : 'Marbles';
+    document.title = (myTurnNow || (document.hidden && isMyTurn())) && app.mode !== 'local' ? '● Your turn · Marbles' : 'Marbles';
     $('status').innerHTML = `<span style="color:${STATUS_DOT[cur.color] || COLOR_HEX[cur.color][1]}">●</span> ${status}${sub ? `<small>${sub}</small>` : ''}`;
 
     // hand
@@ -571,10 +602,15 @@
       const who = st.current;
       if (app.turnWho !== `${st.gameId}:${who}` || app.turnKey === '') {
         showBanner(app.mode === 'local' ? `${cur.name}'s turn` : 'Your turn!', 'turn', 1800);
+        if (app.mode !== 'local' && !app.chimed) SFX.play('turn'); // only on the screen of whoever is up
+        app.chimed = false;
       }
       app.turnWho = `${st.gameId}:${who}`;
     } else if (!busy) app.turnWho = null;
     app.turnKey = turnKey;
+    // Animations stand still in a background tab, so there the chime can't wait for them to finish.
+    if (!isMyTurn()) app.chimed = false;
+    else if (document.hidden && busy && app.mode !== 'local' && !app.chimed) { app.chimed = true; SFX.play('turn'); }
   }
 
   // ---------------- room controls: forfeit, vote to remove, host handover, watchers ----------------
@@ -586,7 +622,7 @@
     const box = $('room');
     if (app.mode !== 'host' && app.mode !== 'client') { box.innerHTML = ''; return; }
     const out = [];
-    if (app.me < 0) out.push('<p class="hint">You are watching this game. You will get a seat in the next one if there is room (6 players max).</p>');
+    if (app.me < 0) out.push(`<p class="hint">You are watching this game. You will get a seat in the next one if there is room (${E.MAX_PLAYERS} players max).</p>`);
     if (app.watchers && app.watchers.length) out.push(`<p class="hint">Watching: ${app.watchers.map(esc).join(', ')}</p>`);
     const btns = [];
     const canForfeit = amActive && (st.phase === 'play' || (st.phase === 'over' && st.canContinue));
@@ -643,13 +679,40 @@
       } else out.push(`<span class="hint">The others can keep playing for ${nextPlace} place. ${votes.length} of ${remaining.length} agreed so far.</span>`);
     }
     if (app.mode === 'host' || app.mode === 'local') {
-      out.push(`<button data-act="again" class="ghost">${app.mode === 'host' ? 'New game' : 'New game, same players'}</button>`);
+      out.push(`<div class="nextboard"><span>Next board</span><div class="sizes">${sizeButtons(true)}</div></div>`);
+      const tooMany = sizeProblem();
+      if (tooMany) out.push(`<span class="hint warn">${tooMany}</span>`);
+      out.push(`<button data-act="again" class="ghost" ${tooMany ? 'disabled' : ''}>${app.mode === 'host' ? 'New game' : 'New game, same players'}</button>`);
       out.push('<button data-act="lobby" class="ghost">Back to the lobby</button>');
-    } else if (!st.canContinue) out.push('<span class="hint">Waiting for the host to start a new game.</span>');
+    } else if (!st.canContinue) out.push(`<span class="hint">Waiting for the host to start a new game${app.size !== E.sizeOf(st) ? ` on the ${app.size}-player board` : ''}.</span>`);
     // leave the room for good; the rest carry on in the same room and keep their trophies
     if (app.mode === 'client') out.push('<button data-act="bow" class="ghost">Bow out</button>');
     if (app.mode === 'host') out.push('<button data-act="hostbow" class="ghost">Bow out (pick a new host)</button>');
     return out.join('');
+  }
+
+  // ---------------- board size ----------------
+  const isOn = (p) => (app.mode === 'host' ? p.token === myToken || app.conns.has(p.token) : p.online !== false);
+  // how many people the next game has to seat
+  function groupSize() {
+    const n = app.mode === 'local' && app.state ? app.state.players.length : app.lobby.filter(isOn).length;
+    return Math.min(n, E.MAX_PLAYERS);
+  }
+  // Boards too small for the group can't be picked. Everyone sees the choice; only the host can change it.
+  function sizeButtons(canPick) {
+    const n = groupSize();
+    return E.SIZES.map((z) => `<button class="size" data-size="${z}" aria-pressed="${z === app.size}" ${!canPick || z < n ? 'disabled' : ''} aria-label="Board for up to ${z} players"><b>${z}</b> players</button>`).join('');
+  }
+  function sizeProblem() {
+    const n = groupSize();
+    return n > app.size ? `There are ${n} of you now, so ${app.mode === 'client' ? 'the host needs to' : ''} pick the ${E.sizeFor(n)}-player board${E.sizeFor(n) < 8 ? ' or bigger' : ''}.`.replace('  ', ' ') : '';
+  }
+  function setSize(z) {
+    if (app.mode !== 'host' && app.mode !== 'local') return;
+    if (!E.SIZES.includes(z) || z < groupSize()) return;
+    app.size = z;
+    if (app.mode === 'host') return refreshHost();
+    if (app.state) { render(); renderWinActs(); } else renderLobby();
   }
 
   // ---------------- log ----------------
@@ -809,6 +872,7 @@
     app.seenLog = lastId;
     if (!fresh.length) return;
     if (!settings.anim) {
+      quietSounds(fresh);
       const r = [...fresh].reverse().find((l) => l.roll);
       if (r) {
         const d = $('dieBox');
@@ -830,7 +894,7 @@
         if (a.swap) a.swap.forEach((x) => pin(x.p + '-' + x.m));
         else pin(a.p + '-' + a.m);
         if (a.killed) pin(a.killed.p + '-' + a.killed.m);
-        animQ.push({ t: 'move', a, id: l.id, p: a.p != null ? a.p : a.by != null ? a.by : st.current });
+        animQ.push({ t: 'move', a, joker: l.joker, id: l.id, p: a.p != null ? a.p : a.by != null ? a.by : st.current });
       }
       if (l.shuffle) animQ.push({ t: 'shuffle', id: l.id });
       if (l.round && l.deal) animQ.push({ t: 'deal', order: l.deal, id: l.id });
@@ -843,10 +907,32 @@
     if (animQ.length && !animRunning) runAnims();
   }
 
+  // With animations off, each event still makes its sound, one after the other.
+  function quietSounds(fresh) {
+    let at = 0;
+    const add = (name, len, opts) => { SFX.play(name, { ...opts, at }); at += len; };
+    for (const l of fresh) {
+      if (l.round) { add('shuffle', 0.35); add('deal', 0.45, { n: 8 }); }
+      if (l.roll) add('dice', 0.5);
+      if (l.moved && l.anim) {
+        const a = l.anim;
+        if (a.swap) add('whoosh', 0.35);
+        else if (l.joker) { add('whoosh', 0.3); add('kill', 0.4); }
+        else {
+          add('hop', 0.12);
+          if (a.killed) add('kill', 0.4);
+          if (a.fin) add('finish', 0.4, { n: a.fin });
+        }
+      }
+      if (l.win) add('win', 1.2, { quiet: l.place > 1 });
+    }
+  }
+
   async function runAnims() {
     const gen = animGen;
     animRunning = true;
     app.busy = true;
+    let shuffled = false;
     while (animQ.length && gen === animGen) {
       const a = animQ.shift();
       app.animNow = a;
@@ -857,11 +943,12 @@
       try {
         if (a.t === 'roll') await rollAnim(a.v);
         else if (a.t === 'draw') await drawAnim(a.card);
-        else if (a.t === 'move') await moveAnim(a.a);
-        else if (a.t === 'deal') await dealAnim(a.order);
+        else if (a.t === 'move') await moveAnim(a.a, a.joker);
+        else if (a.t === 'deal') await dealAnim(a.order, shuffled);
         else if (a.t === 'notice') await showBanner(a.text, 'bad', 1500);
-        else if (a.t === 'win') { showWin(a.entry, true); await wait(1500); if (app.state && app.state.phase === 'play') setTimeout(() => { $('winBox').hidden = true; }, 2500); }
+        else if (a.t === 'win') { SFX.play('win', { quiet: a.entry.place > 1 }); showWin(a.entry, true); await wait(1500); if (app.state && app.state.phase === 'play') setTimeout(() => { $('winBox').hidden = true; }, 2500); }
         else await shuffleAnim();
+        shuffled = a.t === 'shuffle';
       } catch (e) { console.warn(e); }
     }
     if (gen !== animGen) return;
@@ -899,10 +986,12 @@
       do { f = 1 + Math.floor(Math.random() * 6); } while (f === prev || (i === steps.length - 1 && f === v));
       prev = f;
       setDie(f);
+      SFX.play('tick');
       d.animate([{ transform: 'translateY(-6px) scale(1.15) rotate(' + (i % 2 ? 8 : -8) + 'deg)' }, { transform: 'scale(1.15)' }], { duration: steps[i] });
       await wait(steps[i]);
     }
     setDie(v);
+    SFX.play('land');
     d.classList.remove('rolling');
     await d.animate([
       { transform: 'scale(1.6)', boxShadow: '0 0 0 12px rgba(255,207,74,.65)' },
@@ -918,7 +1007,8 @@
   }
 
   // Marbles hop spot by spot along the route they take (through the middle too).
-  async function moveAnim(a) {
+  async function moveAnim(a, joker) {
+    if (a.swap || joker) SFX.play('whoosh');
     if (a.swap) {
       const [A, B] = a.swap;
       const gA = marbleEls.get(A.p + '-' + A.m), gB = marbleEls.get(B.p + '-' + B.m);
@@ -933,9 +1023,12 @@
       const xy = locXY(a.p, loc, 0);
       const d = Math.hypot(xy[0] - g._xy[0], xy[1] - g._xy[1]);
       await glide(g, xy, Math.max(130, Math.min(420, d * 3.2)), true);
+      if (!joker) SFX.play('hop');
     }
     unpin(id);
+    if (a.fin) SFX.play('finish', { n: a.fin });
     if (a.killed) {
+      SFX.play('kill');
       unpin(a.killed.p + '-' + a.killed.m);
       drawMarbles();
       await wait(340);
@@ -947,7 +1040,9 @@
     return [ox + x * s, oy + y * s];
   }
   // Each round: cards fly from the deck to every player, one at a time around the table.
-  async function dealAnim(order) {
+  async function dealAnim(order, shuffled) {
+    if (!shuffled) SFX.play('shuffle');
+    SFX.play('deal', { n: 4 * order.length });
     const st = app.state;
     const wrap = document.querySelector('.board-wrap');
     const r = rectIn($('deck').querySelector('.stack'), wrap);
@@ -1014,6 +1109,7 @@
     const cards = [...box.children];
     const w = r.w;
     for (let rep = 0; rep < 3; rep++) {
+      SFX.play('shuffle');
       const runs = cards.map((c, i) => {
         const left = i % 2 === 0;
         const x = (left ? -0.6 : 0.6) * w;
@@ -1044,6 +1140,21 @@
   });
   renderAnimBtn();
 
+  function renderMuteBtn() {
+    const b = $('muteBtn');
+    b.classList.toggle('muted', SFX.muted);
+    b.title = SFX.muted ? 'Turn sounds on' : 'Mute sounds';
+    b.setAttribute('aria-label', b.title);
+  }
+  SFX.muted = store.get('marbles.muted') === true;
+  $('muteBtn').addEventListener('click', () => {
+    SFX.muted = !SFX.muted;
+    store.set('marbles.muted', SFX.muted);
+    if (!SFX.muted) SFX.play('hop'); // so you can hear that it's on
+    renderMuteBtn();
+  });
+  renderMuteBtn();
+
   $('hand').addEventListener('click', (e) => {
     const c = e.target.closest('.pcard.playable');
     if (!c || app.busy) return;
@@ -1073,14 +1184,15 @@
     if (act === 'hostbow') { app.handover = 'bow'; $('winBox').hidden = true; render(); return; }
     if (app.mode !== 'host' && app.mode !== 'local') return;
     // Next game: on one device, the same players. Online, everyone still in the room and connected
-    // (players who bowed out or dropped are left out, watchers get a seat), up to 6.
+    // (players who bowed out or dropped are left out, watchers get a seat), up to 8.
+    if (act === 'again' && sizeProblem()) return;
     const players = app.mode === 'host' ? nextGamePlayers(st)
       : st.players.map((p) => ({ token: p.token, name: p.name, color: p.color, wins: p.wins || 0 }));
     $('winBox').hidden = true;
     if (act === 'again') {
       if (players.length < 2) { toast('You need at least 2 players for a new game.'); return; }
       if (app.mode !== 'host') app.lobby = players.map((p) => Object.assign({}, app.lobby.find((l) => l.token === p.token) || {}, p));
-      app.state = E.newGame(players);
+      app.state = E.newGame(players, undefined, app.size);
       app.seenLog = 0;
       app.sel = { card: null, kind: null, pick: null };
       return afterStateChange();
@@ -1094,11 +1206,16 @@
       renderLobby();
     }
   }
-  $('winActs').addEventListener('click', (e) => { const b = e.target.closest('button[data-act]'); if (b) onOverAction(b.dataset.act); });
+  $('winActs').addEventListener('click', (e) => {
+    const b = e.target.closest('button');
+    if (b && b.dataset.size) setSize(+b.dataset.size);
+    else if (b && b.dataset.act) onOverAction(b.dataset.act);
+  });
   $('actions').addEventListener('click', (e) => {
     const b = e.target.closest('button');
     if (!b) return;
     if (b.dataset.act) return onOverAction(b.dataset.act);
+    if (b.dataset.size) return setSize(+b.dataset.size);
     const k = b.dataset.kind;
     const pool = myLegal().filter((mv) => (app.sel.card ? mv.card === app.sel.card : true) && kindKey(mv) === k);
     if (pool.length && pool[0].kind === 'roll') return play(pool[0].key);
@@ -1117,11 +1234,10 @@
     const inGame = (t) => st && st.players.some((pl) => pl.token === t);
     const winsOf = (t) => { const pl = st && st.players.find((x) => x.token === t); return pl ? pl.wins || 0 : null; };
     app.lobby = app.lobby.filter((p) => p.token === myToken || app.conns.has(p.token));
-    for (const p of app.lobby) { const w = winsOf(p.token); if (w != null) p.wins = w; if (!p.color) p.color = freeColorAny(); }
-    const order = app.lobby.filter((p) => inGame(p.token)).concat(app.lobby.filter((p) => !inGame(p.token)));
-    return order.filter((p) => p.color).slice(0, E.SEATS).map((p) => ({ token: p.token, name: p.name, color: p.color, wins: p.wins || 0 }));
+    for (const p of app.lobby) { const w = winsOf(p.token); if (w != null) p.wins = w; if (!p.color) p.color = nextFreeColor(); }
+    app.lobby = app.lobby.filter((p) => inGame(p.token)).concat(app.lobby.filter((p) => !inGame(p.token)));
+    return app.lobby.filter((p) => p.color).slice(0, E.MAX_PLAYERS).map((p) => ({ token: p.token, name: p.name, color: p.color, wins: p.wins || 0 }));
   }
-  function freeColorAny() { return nextFreeColor() || E.ALL_COLORS.find((c) => !colorTaken(c)) || null; }
 
   function hostKick(voter, target) {
     const st = app.state;
@@ -1144,7 +1260,7 @@
       app.lobby = app.lobby.filter((p) => p.token !== myToken);
     }
     app.handingTo = { token, bow };
-    send(conn, { t: 'takeover', code: app.code, lobby: app.lobby, state: app.state, v: APP_VERSION });
+    send(conn, { t: 'takeover', code: app.code, lobby: app.lobby, state: app.state, size: app.size, v: APP_VERSION });
     setStatusNote('Handing the game over…');
     clearTimeout(handoverT);
     handoverT = setTimeout(() => { if (app.handingTo) { app.handingTo = null; toast('The handover did not go through. You are still the host.'); render(); } }, 8000);
@@ -1187,8 +1303,9 @@
       app.lastSeen = new Map();
       app.code = code;
       app.lobby = Array.isArray(msg.lobby) ? msg.lobby : [];
-      if (!app.lobby.some((p) => p.token === myToken)) app.lobby.push({ token: myToken, name: myName(), color: freeColorAny() });
+      if (!app.lobby.some((p) => p.token === myToken)) app.lobby.push({ token: myToken, name: myName(), color: nextFreeColor() });
       app.state = msg.state || null;
+      app.size = E.sizeOf(msg);
       store.del('marbles.client');
       startPeerHost(code, 0, true);
       setTimeout(() => showBanner('You are the host now', 'turn', 2500), 600);
@@ -1197,7 +1314,7 @@
 
   function hostSave() {
     if (app.mode !== 'host') return;
-    store.set('marbles.host', { code: app.code, lobby: app.lobby.map(({ token, name, color, wins }) => ({ token, name, color, wins })), state: app.state, at: Date.now() });
+    store.set('marbles.host', { code: app.code, lobby: app.lobby.map(({ token, name, color, wins }) => ({ token, name, color, wins })), state: app.state, size: app.size, at: Date.now() });
   }
 
   function hostBroadcast() {
@@ -1212,9 +1329,9 @@
         const idx = app.state.players.findIndex((pl) => pl.token === token);
         const red = E.redact(app.state, idx);
         red.players = red.players.map(({ token: t, ...rest }) => rest);
-        send(conn, { t: 'state', state: red, me: idx, v: APP_VERSION, host: app.hostIdx, watchers: app.watchers });
+        send(conn, { t: 'state', state: red, me: idx, v: APP_VERSION, host: app.hostIdx, watchers: app.watchers, size: app.size });
       } else {
-        send(conn, { t: 'lobby', lobby: app.lobby.map(({ name, color, wins, token: t }) => ({ name, color, wins, online: t === myToken || app.conns.has(t), you: t === token })) });
+        send(conn, { t: 'lobby', lobby: app.lobby.map(({ name, color, wins, token: t }) => ({ name, color, wins, online: t === myToken || app.conns.has(t), you: t === token })), size: app.size });
       }
     }
     hostSave();
@@ -1226,6 +1343,7 @@
     app.peer = peer;
     peer.on('open', () => {
       app.code = code;
+      dropInvite();
       $('startMsg').textContent = '';
       if (app.state) { show('game'); afterStateChange(); } else { show('lobby'); renderLobby(); }
     });
@@ -1258,7 +1376,7 @@
   }
 
   function refreshHost() {
-    if (app.state) { hostBroadcast(); render(); } else { hostBroadcast(); renderLobby(); }
+    if (app.state) { hostBroadcast(); render(); if (!$('winBox').hidden) renderWinActs(); } else { hostBroadcast(); renderLobby(); }
   }
 
   const nameTaken = (name, token) => app.lobby.some((p) => p.token !== token && p.name.trim().toLowerCase() === name.trim().toLowerCase());
@@ -1280,9 +1398,10 @@
         if (app.state) {
           // joining mid-game: watch now, play in the next game if there is room
           if (app.lobby.length >= 12) { send(conn, { t: 'error', msg: 'That room is full.' }); return; }
-          entry = { token, name, color: freeColorAny() };
+          entry = { token, name, color: nextFreeColor() };
         } else {
-          if (app.lobby.length >= 6) { send(conn, { t: 'error', msg: 'That game is full.' }); return; }
+          if (app.lobby.length >= E.MAX_PLAYERS) app.lobby = app.lobby.filter(isOn); // give up the places of people who left
+          if (app.lobby.length >= E.MAX_PLAYERS) { send(conn, { t: 'error', msg: 'That game is full.' }); return; }
           entry = { token, name, color: nextFreeColor() };
         }
         app.lobby.push(entry);
@@ -1294,7 +1413,7 @@
     const entry = app.lobby.find((p) => p.token === token);
     if (!entry || app.conns.get(token) !== conn) return;
     if (msg.t === 'color' && !app.state) {
-      if (E.ALL_COLORS.includes(msg.color) && !colorTaken(msg.color)) entry.color = msg.color;
+      if (E.COLORS.includes(msg.color) && !colorTaken(msg.color)) entry.color = msg.color;
       refreshHost();
     } else if (msg.t === 'vote' && app.state) {
       const idx = app.state.players.findIndex((pl) => pl.token === token);
@@ -1331,7 +1450,7 @@
     const go = () => {
       const conn = app.peer.connect(PREFIX + code, { reliable: true });
       app.conn = conn;
-      conn.on('open', () => { app.lastPong = Date.now(); send(conn, { t: 'hello', token: myToken, name: myName(), v: APP_VERSION }); $('startMsg').textContent = ''; $('lobbyMsg').textContent = ''; });
+      conn.on('open', () => { dropInvite(); app.lastPong = Date.now(); send(conn, { t: 'hello', token: myToken, name: myName(), v: APP_VERSION }); $('startMsg').textContent = ''; $('lobbyMsg').textContent = ''; });
       conn.on('data', (msg) => { if (app.conn === conn) { app.lastPong = Date.now(); clientHandle(msg); } });
       conn.on('close', () => {
         if (app.mode !== 'client' || app.conn !== conn) return;
@@ -1378,6 +1497,7 @@
       $('startMsg').textContent = 'You bowed out. The others carry on in the same room.';
       return;
     }
+    if (msg.t === 'lobby' || msg.t === 'state') app.size = E.sizeOf(msg);
     if (msg.t === 'lobby') {
       stopAnims();
       $('winBox').hidden = true;
@@ -1428,31 +1548,70 @@
     $('lobbyTitle').textContent = isLocal ? 'Set up players' : 'Waiting for players';
     $('codeLine').innerHTML = isLocal ? '' : `Room code <b>${esc(app.code || '')}</b>`;
     $('lobbyHint').textContent = isLocal
-      ? 'Everyone plays on this screen and takes turns. For each player, pick a color, type a name and press Add player. Add 2 to 6 players.'
-      : isHost ? 'Send this code to your cousins. They open this same page, type their name and the code, then press Join.'
+      ? 'Everyone plays on this screen and takes turns. For each player, pick a color, type a name and press Add player. Add 2 to 8 players.'
+      : isHost ? 'Send your cousins the invite link, or tell them the code to type in on this same page.'
         : 'You are in! The host will start the game once everyone has joined.';
     $('localAdd').hidden = !isLocal;
+    $('copyBtn').hidden = isLocal || !app.code;
+    $('sizePick').innerHTML = sizeButtons(isHost || isLocal);
+    $('sizeHint').textContent = isHost || isLocal ? 'With empty seats, players are spread evenly around the board.' : 'The host picks the board.';
     const mine = app.lobby.find((p) => (isHost ? p.token === myToken : p.you));
     const taken = new Map(app.lobby.map((p) => [p.color, p]));
-    const full = isLocal && app.lobby.length >= E.SEATS; // nobody left to pick a color for
+    const full = isLocal && app.lobby.length >= E.MAX_PLAYERS; // nobody left to pick a color for
     if (full) app.localColor = null;
     else if (isLocal && (app.localColor == null || taken.has(app.localColor))) app.localColor = nextFreeColor();
-    $('seatPick').innerHTML = E.ALL_COLORS.map((c) => {
+    $('seatPick').innerHTML = E.COLORS.map((c) => {
         const owner = taken.get(c);
         const meHere = isLocal ? c === app.localColor && !owner : owner && mine && owner === mine;
         return `<button class="seat" data-color="${c}" aria-pressed="${meHere}" ${full || (owner && !meHere) ? 'disabled' : ''} style="background:radial-gradient(circle at 35% 30%, ${COLOR_HEX[c][0]}, ${COLOR_HEX[c][1]} 50%, ${COLOR_HEX[c][2]})" aria-label="${COLOR_NAME[c]}">${COLOR_NAME[c]}</button>`;
       }).join('');
-    const sorted = E.seatPlayers(app.lobby); // listed in turn order
-    $('lobbyList').innerHTML = sorted.map((p) => `<li class="${p.online === false ? 'off' : ''}"><span class="dot" style="background:${COLOR_HEX[p.color][1]}"></span>${esc(p.name)}${winsBadge(p.wins)}${(isHost ? p.token === myToken : p.you) ? ' (you)' : ''}<span class="meta">${COLOR_NAME[p.color]}</span>${isLocal ? `<button class="ghost rm" data-rm="${esc(p.token)}" aria-label="Remove ${esc(p.name)}">✕</button>` : ''}</li>`).join('');
+    // the next game's players in turn order, then anyone who has dropped off or is over the limit
+    const next = app.lobby.filter((p) => isOn(p) && p.color).slice(0, E.MAX_PLAYERS);
+    const sorted = E.seatPlayers(next, Math.max(app.size, E.sizeFor(next.length)));
+    const rest = app.lobby.filter((p) => !next.includes(p));
+    const row = (p, note) => `<li class="${isOn(p) ? '' : 'off'}"><span class="dot" style="background:${p.color ? COLOR_HEX[p.color][1] : 'transparent'}"></span>${esc(p.name)}${winsBadge(p.wins)}${(isHost ? p.token === myToken : p.you) ? ' (you)' : ''}<span class="meta">${note || COLOR_NAME[p.color]}</span>${isLocal ? `<button class="ghost rm" data-rm="${esc(p.token)}" aria-label="Remove ${esc(p.name)}">✕</button>` : ''}</li>`;
+    $('lobbyList').innerHTML = sorted.map((p) => row(p)).concat(rest.map((p) => row(p, isOn(p) ? 'watching' : 'away'))).join('');
     $('lobbyList').querySelectorAll('.rm').forEach((b) => b.addEventListener('click', () => {
       app.lobby = app.lobby.filter((p) => p.token !== b.dataset.rm);
       renderLobby();
     }));
     $('startGameBtn').hidden = !(isHost || isLocal);
-    $('startGameBtn').disabled = app.lobby.length < 2;
-    if ((isHost || isLocal) && app.lobby.length < 2) $('lobbyMsg').textContent = 'Need at least 2 players to start.';
-    else if ($('lobbyMsg').textContent === 'Need at least 2 players to start.') $('lobbyMsg').textContent = '';
+    const canStart = isHost || isLocal;
+    const problem = canStart && next.length < 2 ? 'Need at least 2 players to start.' : sizeProblem();
+    $('startGameBtn').disabled = !!problem;
+    const msg = $('lobbyMsg');
+    if (problem) msg.textContent = lobbyProblem = problem;
+    else if (msg.textContent === lobbyProblem) msg.textContent = '';
   }
+  let lobbyProblem = '';
+  $('sizePick').addEventListener('click', (e) => { const b = e.target.closest('.size'); if (b && !b.disabled) setSize(+b.dataset.size); });
+
+  // The link that opens the game with this room's code filled in.
+  function inviteLink() {
+    const u = new URL(location.href);
+    const peer = u.searchParams.get('peer');
+    return u.origin + u.pathname.replace(/index\.html$/, '') + (peer ? '?peer=' + peer : '') + '#' + app.code;
+  }
+  async function copyText(text) {
+    try { await navigator.clipboard.writeText(text); return true; } catch { /* older browsers: below */ }
+    const t = document.createElement('textarea');
+    t.value = text;
+    t.style.cssText = 'position:fixed;top:0;opacity:0';
+    document.body.appendChild(t);
+    t.select();
+    let ok = false;
+    try { ok = document.execCommand('copy'); } catch { /* ignore */ }
+    t.remove();
+    return ok;
+  }
+  let copyT = null;
+  $('copyBtn').addEventListener('click', async () => {
+    const link = inviteLink();
+    if (!(await copyText(link))) { toast(`Copy this link and send it: ${link}`); return; }
+    $('copyBtn').textContent = 'Link copied!';
+    clearTimeout(copyT);
+    copyT = setTimeout(() => { $('copyBtn').textContent = 'Copy invite link'; }, 2000);
+  });
 
   $('seatPick').addEventListener('click', (e) => {
     const b = e.target.closest('.seat');
@@ -1468,7 +1627,7 @@
 
   $('localAddBtn').addEventListener('click', () => {
     const name = ($('localName').value || '').trim().slice(0, 16) || `Player ${app.lobby.length + 1}`;
-    if (app.lobby.length >= 6) return;
+    if (app.lobby.length >= E.MAX_PLAYERS) return;
     if (nameTaken(name, null)) { $('lobbyMsg').textContent = `There's already a player called ${name}. Pick a different name.`; return; }
     $('lobbyMsg').textContent = '';
     const color = app.localColor != null && !colorTaken(app.localColor) ? app.localColor : nextFreeColor();
@@ -1478,17 +1637,18 @@
     renderLobby();
   });
   const colorTaken = (c) => app.lobby.some((p) => p.color === c);
-  // default color for a new player: always one of the six originals (with room for a player, one is free)
+  // default color for a new player: one of the six originals while any is free, then an extra.
+  // null once all nine are taken, which only happens to people watching a full room.
   function nextFreeColor() {
-    return E.SEAT_ORDER.map((s) => E.COLORS[s]).find((c) => !colorTaken(c));
+    return E.SEAT_ORDER[6].map((s) => E.COLORS[s]).concat(E.COLORS).find((c) => !colorTaken(c)) || null;
   }
   $('localName').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('localAddBtn').click(); });
 
   $('startGameBtn').addEventListener('click', () => {
-    if (app.lobby.length < 2) return;
+    if (sizeProblem()) return;
     const players = app.mode === 'host' ? nextGamePlayers(null) : app.lobby.map((p) => ({ name: p.name, color: p.color, token: p.token, wins: p.wins || 0 }));
     if (players.length < 2) return;
-    app.state = E.newGame(players);
+    app.state = E.newGame(players, undefined, app.size);
     app.seenLog = 0;
     afterStateChange();
   });
@@ -1498,14 +1658,30 @@
   $('nameIn').addEventListener('change', () => store.set('marbles.name', myName()));
   const lastClient = store.get('marbles.client');
   if (lastClient && lastClient.code) $('codeIn').value = lastClient.code;
+  const hashCode = () => { const m = /^#([a-z]{4})$/i.exec(location.hash); return m ? m[1].toUpperCase() : null; };
   const lastHost = store.get('marbles.host');
   if (lastHost && lastHost.code && Date.now() - (lastHost.at || 0) < 3 * 24 * 3600e3) {
     $('resumeBtn').hidden = false;
     $('resumeBtn').textContent = `Resume my game (room ${lastHost.code})`;
   }
 
+  // Opened from an invite link: fill in the code. The code leaves the address bar once a room is
+  // opened or joined, so a later reload goes back to that room and not to an old invite.
+  function useInvite() {
+    const code = hashCode();
+    if (!code || app.mode) return;
+    $('codeIn').value = code;
+    const h = store.get('marbles.host');
+    $('startMsg').textContent = h && h.code === code && !$('resumeBtn').hidden
+      ? `Room ${code} is your own room. Press "Resume my game" to reopen it.`
+      : `You're invited to room ${code}. ${myNameSet() ? 'Press Join.' : 'Type your name, then press Join.'}`;
+  }
+  const myNameSet = () => !!($('nameIn').value || '').trim();
+  const dropInvite = () => { if (location.hash) history.replaceState(null, '', location.pathname + location.search); };
+  window.addEventListener('hashchange', useInvite);
+
   function needName() {
-    if (($('nameIn').value || '').trim()) { store.set('marbles.name', myName()); return false; }
+    if (myNameSet()) { store.set('marbles.name', myName()); return false; }
     $('startMsg').textContent = 'Type your name first.';
     $('nameIn').focus();
     return true;
@@ -1526,6 +1702,7 @@
     // rooms saved before version 6 stored a seat instead of a color
     app.lobby = (h.lobby || []).map(({ seat, ...p }) => ({ ...p, color: p.color || E.COLORS[seat] }));
     app.state = h.state || null;
+    app.size = E.sizeOf(h.size ? h : h.state || {});
     app.seenLog = -1;
     if (!app.lobby.some((p) => p.token === myToken)) app.lobby.push({ token: myToken, name: myName(), color: nextFreeColor() });
     startPeerHost(h.code, 0);
@@ -1544,6 +1721,7 @@
     const saved = store.get('marbles.local');
     if (saved && saved.state && saved.state.phase === 'play' && $('localBtn').dataset.resume !== 'no') {
       app.state = saved.state;
+      app.size = E.sizeOf(saved.state);
       app.seenLog = -1;
       return afterStateChange();
     }
@@ -1558,7 +1736,7 @@
     $('winBox').hidden = true;
     $('banner').hidden = true;
     document.title = 'Marbles';
-    Object.assign(app, { mode: null, code: null, peer: null, conn: null, conns: new Map(), lobby: [], state: null, me: -1, sel: { card: null, kind: null, pick: null }, seenLog: 0, localColor: null, handover: false, handingTo: null, hostIdx: -1, watchers: [], lastSeen: new Map(), rebuilds: [] });
+    Object.assign(app, { mode: null, code: null, peer: null, conn: null, conns: new Map(), lobby: [], state: null, me: -1, sel: { card: null, kind: null, pick: null }, seenLog: 0, size: E.DEFAULT_SIZE, localColor: null, handover: false, handingTo: null, hostIdx: -1, watchers: [], lastSeen: new Map(), rebuilds: [] });
     drawnRot = null;
   }
 
@@ -1591,7 +1769,7 @@
   // ---------------- rules ----------------
   $('rulesBody').innerHTML = `
     <h2>How to play</h2>
-    <p>2 to 6 players, every player for themselves. Each player has 4 marbles that start in their home spots. Move all four around the board clockwise and into your 4 finish spots to win.</p>
+    <p>2 to 8 players on a board with 4, 6 or 8 places, every player for themselves. Each player has 4 marbles that start in their home spots. Move all four around the board clockwise and into your 4 finish spots to win.</p>
     <h3>Turns and cards</h3>
     <p>Everyone rolls; the highest roll goes first and the player before them deals. Each round everyone gets 4 cards, and players take turns playing one card at a time, clockwise, until all cards are used. If you can make a move, you must, even if it hurts you. If none of your cards can move, you are skipped. When the deck runs low, all cards are shuffled back in.</p>
     <table>
@@ -1610,7 +1788,7 @@
     <ul>
       <li>New marbles come out onto your colored exit spot. You can't bring another out while one of yours is sitting there.</li>
       <li>You can't hop or land on your own marbles. You can hop other players' marbles, and landing exactly on one sends it home.</li>
-      <li>The middle hole is reached with an exact count from one of the six inner corners. From the middle you need to move exactly 1 to any inner corner (or be swapped out). A move that reaches a corner with 2 to spare passes through the middle and lands on any inner corner. A 4 can go backward into or through the middle the same way.</li>
+      <li>The middle hole is reached with an exact count from one of the inner corners. From the middle you need to move exactly 1 to any inner corner (or be swapped out). A move that reaches a corner with 2 to spare passes through the middle and lands on any inner corner. A 4 can go backward into or through the middle the same way.</li>
       <li>Getting into your finish needs an exact count. Finish spots are safe, but your own marbles there still block. A 4 can't back into your finish, but you can back up past it and come forward again.</li>
       <li>A marble on its own exit spot is <b>not</b> safe: it can be killed, and bringing a marble out onto an opponent sitting there kills it.</li>
       <li>Marbles already in your finish can move further in by any count that fits without hopping your own marbles. With 3 empty spots ahead you can move 1, 2 or 3, but not 4.</li>
@@ -1703,7 +1881,8 @@
   // ---------------- boot ----------------
   show('start');
   // A cousin who reloads mid-game rejoins automatically.
-  if (lastClient && lastClient.code && store.get('marbles.name')) {
+  // An invite to a different room wins over that.
+  if (lastClient && lastClient.code && store.get('marbles.name') && (!hashCode() || hashCode() === lastClient.code)) {
     clientConnect(lastClient.code, false);
-  }
+  } else useInvite();
 }

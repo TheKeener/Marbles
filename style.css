@@ -278,3 +278,32 @@ button.mini { min-height: 32px; padding: 2px 12px; font-size: 14px; border-radiu
 .plist li { flex-wrap: wrap; }
 .plist li button.mini, .plist .kickv { margin-left: auto; }
 .plist .meta + button.mini, .plist .meta + .kickv { margin-left: auto; }
+
+/* board size picker (lobby, and the game-over screen for the next game) */
+.sizes { display: flex; gap: 8px; }
+.size { flex: 1 1 0; max-width: 130px; background: transparent; color: var(--ink); border: 2px solid rgba(255,255,255,.35); padding: 6px 8px; font-size: 15px; font-weight: 500; white-space: nowrap; }
+.size b { font-size: 20px; }
+.size[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: #2a1d00; opacity: 1; }
+.nextboard { flex: 1 1 100%; display: flex; flex-wrap: wrap; align-items: center; justify-content: inherit; gap: 4px 10px; font-weight: 700; }
+.nextboard .size { flex: none; min-height: 38px; padding: 2px 12px; }
+.warn { color: var(--accent); }
+#copyBtn { margin-top: 10px; }
+
+/* mute button: icon only, crossed out and dimmed when muted */
+#muteBtn { padding: 0 9px; display: grid; place-items: center; }
+#muteBtn svg { width: 24px; height: 24px; display: block; }
+#muteBtn path { fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+#muteBtn .spk { fill: currentColor; }
+#muteBtn .slash { display: none; stroke-width: 2.6; }
+#muteBtn.muted { opacity: .6; }
+#muteBtn.muted .waves { display: none; }
+#muteBtn.muted .slash { display: block; }
+@media (max-width: 600px) { #muteBtn { padding: 0 7px; } #muteBtn svg { width: 20px; height: 20px; } }
+/* keep the title and all four buttons on one row on phones */
+@media (max-width: 430px) {
+  header { padding: 8px; }
+  h1 { font-size: 20px; letter-spacing: 0; }
+  h1::before { width: 15px; height: 15px; margin-right: 5px; vertical-align: -1px; }
+  nav { gap: 5px; }
+  nav button { padding: 4px 8px; font-size: 13px; }
+}
