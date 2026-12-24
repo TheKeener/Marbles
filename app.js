@@ -26,6 +26,8 @@
     turquoise: ['#dcfffa', '#40e0d0', '#0b6f69'],
   };
   const COLOR_NAME = { red: 'Red', yellow: 'Yellow', green: 'Green', white: 'White', black: 'Black', blue: 'Blue', purple: 'Purple', pink: 'Pink', turquoise: 'Turquoise' };
+  // the order colors are handed out in
+  const COLOR_ORDER = [...new Set(E.SEAT_ORDER[6].map((s) => E.COLORS[s]).concat(E.COLORS))];
   // these two are too dark to read as a small dot on the dark status panel
   const STATUS_DOT = { black: '#cfcfd8', purple: '#a04fe0' };
   // computer players: lobby entries and game players with `bot` set to their level
@@ -1222,7 +1224,7 @@
       return afterStateChange();
     }
     if (act === 'lobby') {
-      if (app.mode !== 'host') app.lobby = players;
+      if (app.mode !== 'host') app.lobby = players.map((p) => (p.bot ? { ...p, color: null } : p));
       app.state = null;
       if (app.mode === 'local') store.del('marbles.local');
       show('lobby');
@@ -1259,12 +1261,22 @@
     const inGame = (t) => st && st.players.some((pl) => pl.token === t);
     const winsOf = (t) => { const pl = st && st.players.find((x) => x.token === t); return pl ? pl.wins || 0 : null; };
     app.lobby = app.lobby.filter(isOn);
-    for (const p of app.lobby) { const w = winsOf(p.token); if (w != null) p.wins = w; if (!p.color) p.color = nextFreeColor(); }
+    for (const p of app.lobby) { const w = winsOf(p.token); if (w != null) p.wins = w; if (!p.color && !p.bot) p.color = nextFreeColor(); }
     app.lobby = app.lobby.filter((p) => inGame(p.token)).concat(app.lobby.filter((p) => !inGame(p.token)));
     app.lobby = peopleFirst(app.lobby);
-    return app.lobby.filter((p) => p.color).slice(0, E.MAX_PLAYERS).map((p) => ({ token: p.token, name: p.name, color: p.color, wins: p.wins || 0, bot: p.bot }));
+    return withBotColors(app.lobby.filter((p) => p.color || p.bot).slice(0, E.MAX_PLAYERS), st);
   }
 
+  // Computers have no color in the lobby, so people can pick any. When a game starts they get what is
+  // left over, keeping the color they had in the last game (st) if nobody has taken it.
+  function withBotColors(list, st) {
+    const used = new Set(list.filter((p) => !p.bot).map((p) => p.color));
+    const had = (p) => { const pl = st && st.players.find((x) => x.token === p.token); return pl && pl.color; };
+    const out = list.map((p) => ({ token: p.token, name: p.name, color: p.bot ? null : p.color, wins: p.wins || 0, bot: p.bot }));
+    for (const p of out) if (p.bot && had(p) && !used.has(had(p))) used.add(p.color = had(p));
+    for (const p of out) if (!p.color) used.add(p.color = COLOR_ORDER.find((c) => !used.has(c)));
+    return out;
+  }
   const peopleFirst = (list) => list.filter((p) => !p.bot).concat(list.filter((p) => p.bot));
 
   function hostKick(voter, target) {
@@ -1444,7 +1456,7 @@
     const entry = app.lobby.find((p) => p.token === token);
     if (!entry || app.conns.get(token) !== conn) return;
     if (msg.t === 'color' && !app.state) {
-      if (E.COLORS.includes(msg.color)) takeColor(entry, msg.color);
+      if (E.COLORS.includes(msg.color) && !colorTaken(msg.color)) entry.color = msg.color;
       refreshHost();
     } else if (msg.t === 'vote' && app.state) {
       const idx = app.state.players.findIndex((pl) => pl.token === token);
@@ -1644,7 +1656,7 @@
     if ((app.mode !== 'host' && app.mode !== 'local') || app.state || !BOT_LABEL[level] || app.lobby.length >= E.MAX_PLAYERS) return;
     const free = BOT_NAMES.filter((n) => !nameTaken(n, null));
     const name = free.length ? free[Math.floor(Math.random() * free.length)] : `Computer ${app.lobby.length + 1}`;
-    app.lobby.push({ token: 'bot-' + Math.random().toString(36).slice(2), name, color: nextFreeColor(), bot: level });
+    app.lobby.push({ token: 'bot-' + Math.random().toString(36).slice(2), name, color: null, bot: level });
     if (app.mode === 'host') refreshHost(); else renderLobby();
   }
   $('botBtns').innerHTML = AI.LEVELS.map((l) => `<button class="ghost" data-bot="${l}">${BOT_LABEL[l]}</button>`).join('');
@@ -1668,20 +1680,20 @@
     $('sizePick').innerHTML = sizeButtons(isHost || isLocal);
     $('sizeHint').textContent = isHost || isLocal ? 'With empty seats, players are spread evenly around the board.' : 'The host picks the board.';
     const mine = app.lobby.find((p) => (isHost ? p.token === myToken : p.you));
-    const taken = new Map(app.lobby.map((p) => [p.color, p]));
+    const taken = new Map(app.lobby.filter((p) => p.color).map((p) => [p.color, p]));
     const full = isLocal && app.lobby.length >= E.MAX_PLAYERS; // nobody left to pick a color for
     if (full) app.localColor = null;
     else if (isLocal && (app.localColor == null || taken.has(app.localColor))) app.localColor = nextFreeColor();
     $('seatPick').innerHTML = E.COLORS.map((c) => {
         const owner = taken.get(c);
         const meHere = isLocal ? c === app.localColor && !owner : owner && mine && owner === mine;
-        return `<button class="seat" data-color="${c}" aria-pressed="${meHere}" ${full || (owner && !owner.bot && !meHere) ? 'disabled' : ''} style="background:radial-gradient(circle at 35% 30%, ${COLOR_HEX[c][0]}, ${COLOR_HEX[c][1]} 50%, ${COLOR_HEX[c][2]})" aria-label="${COLOR_NAME[c]}">${COLOR_NAME[c]}</button>`;
+        return `<button class="seat" data-color="${c}" aria-pressed="${meHere}" ${full || (owner && !meHere) ? 'disabled' : ''} style="background:radial-gradient(circle at 35% 30%, ${COLOR_HEX[c][0]}, ${COLOR_HEX[c][1]} 50%, ${COLOR_HEX[c][2]})" aria-label="${COLOR_NAME[c]}">${COLOR_NAME[c]}</button>`;
       }).join('');
     // the next game's players in turn order, then anyone who has dropped off or is over the limit
-    const next = peopleFirst(app.lobby).filter((p) => isOn(p) && p.color).slice(0, E.MAX_PLAYERS);
-    const sorted = E.seatPlayers(next, Math.max(app.size, E.sizeFor(next.length)));
+    const next = peopleFirst(app.lobby).filter((p) => isOn(p) && (p.color || p.bot)).slice(0, E.MAX_PLAYERS);
+    const sorted = E.seatPlayers(next.filter((p) => !p.bot), Math.max(app.size, E.sizeFor(next.length))).concat(next.filter((p) => p.bot));
     const rest = app.lobby.filter((p) => !next.includes(p));
-    const row = (p, note) => `<li class="${isOn(p) ? '' : 'off'}"><span class="dot" style="background:${p.color ? COLOR_HEX[p.color][1] : 'transparent'}"></span>${esc(p.name)}${botTag(p)}${winsBadge(p.wins)}${(isHost ? p.token === myToken : p.you) ? ' (you)' : ''}<span class="meta">${note || COLOR_NAME[p.color]}</span>${isLocal || (isHost && p.bot) ? `<button class="ghost rm" data-rm="${esc(p.token)}" aria-label="Remove ${esc(p.name)}">✕</button>` : ''}</li>`;
+    const row = (p, note) => `<li class="${isOn(p) ? '' : 'off'}"><span class="dot" style="background:${p.color ? COLOR_HEX[p.color][1] : 'transparent'}"></span>${esc(p.name)}${botTag(p)}${winsBadge(p.wins)}${(isHost ? p.token === myToken : p.you) ? ' (you)' : ''}<span class="meta">${note || COLOR_NAME[p.color] || ''}</span>${isLocal || (isHost && p.bot) ? `<button class="ghost rm" data-rm="${esc(p.token)}" aria-label="Remove ${esc(p.name)}">✕</button>` : ''}</li>`;
     $('lobbyList').innerHTML = sorted.map((p) => row(p)).concat(rest.map((p) => row(p, p.bot ? 'no seat' : isOn(p) ? 'watching' : 'away'))).join('');
     $('lobbyList').querySelectorAll('.rm').forEach((b) => b.addEventListener('click', () => {
       app.lobby = app.lobby.filter((p) => p.token !== b.dataset.rm);
@@ -1729,10 +1741,10 @@
     const b = e.target.closest('.seat');
     if (!b || b.disabled) return;
     const c = b.dataset.color;
-    if (app.mode === 'local') { takeColor(null, c); app.localColor = c; renderLobby(); $('localName').focus(); return; }
+    if (app.mode === 'local') { app.localColor = c; renderLobby(); $('localName').focus(); return; }
     if (app.mode === 'host') {
       const me = app.lobby.find((p) => p.token === myToken);
-      takeColor(me, c);
+      if (!colorTaken(c)) me.color = c;
       refreshHost();
     } else if (app.mode === 'client') send(app.conn, { t: 'color', color: c, token: myToken });
   });
@@ -1749,24 +1761,16 @@
     renderLobby();
   });
   const colorTaken = (c) => app.lobby.some((p) => p.color === c);
-  // Give `entry` a color (null: just free it up). A computer player steps aside for a person.
-  function takeColor(entry, c) {
-    const owner = app.lobby.find((p) => p.color === c);
-    if (owner === entry || (owner && !owner.bot)) return;
-    const old = entry ? entry.color : nextFreeColor();
-    if (owner) owner.color = old;
-    if (entry) entry.color = c;
-  }
   // default color for a new player: one of the six originals while any is free, then an extra.
   // null once all nine are taken, which only happens to people watching a full room.
   function nextFreeColor() {
-    return E.SEAT_ORDER[6].map((s) => E.COLORS[s]).concat(E.COLORS).find((c) => !colorTaken(c)) || null;
+    return COLOR_ORDER.find((c) => !colorTaken(c)) || null;
   }
   $('localName').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('localAddBtn').click(); });
 
   $('startGameBtn').addEventListener('click', () => {
     if (sizeProblem()) return;
-    const players = app.mode === 'host' ? nextGamePlayers(null) : app.lobby.map((p) => ({ name: p.name, color: p.color, token: p.token, wins: p.wins || 0, bot: p.bot }));
+    const players = app.mode === 'host' ? nextGamePlayers(null) : withBotColors(app.lobby);
     if (players.length < 2) return;
     app.state = E.newGame(players, app.size);
     app.seenLog = 0;
