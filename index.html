@@ -20,7 +20,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Baloo+2:wght@500;700;800&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="style.css?v=9">
+<link rel="stylesheet" href="style.css?v=10">
 </head>
 <body>
 <header>
@@ -73,6 +73,11 @@
     <div id="localAdd" class="row" hidden>
       <input id="localName" maxlength="16" placeholder="Player name">
       <button id="localAddBtn">Add player</button>
+    </div>
+    <div id="botAdd" hidden>
+      <h3>Add a computer player</h3>
+      <div id="botBtns" class="bots"></div>
+      <p class="hint">Beginner mostly guesses, Intermediate plays sensibly, Expert thinks ahead. Cheater sees everyone's cards, the deck and every roll to come. Computers get their colors when the game starts, from the ones nobody picked.</p>
     </div>
     <div class="row">
       <button id="startGameBtn" hidden>Start the game</button>
@@ -128,8 +133,9 @@
 <dialog id="toast"><p id="toastText"></p><form method="dialog"><button>OK</button></form></dialog>
 
 <script src="peerjs.min.js"></script>
-<script src="engine.js?v=9"></script>
-<script src="sound.js?v=9"></script>
-<script src="app.js?v=9"></script>
+<script src="engine.js?v=10"></script>
+<script src="sound.js?v=10"></script>
+<script src="ai.js?v=10"></script>
+<script src="app.js?v=10"></script>
 </body>
 </html>

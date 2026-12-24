@@ -307,3 +307,13 @@ button.mini { min-height: 32px; padding: 2px 12px; font-size: 14px; border-radiu
   nav { gap: 5px; }
   nav button { padding: 4px 8px; font-size: 13px; }
 }
+
+/* computer players: level tag, and the add buttons in the lobby */
+.bottag { font-size: 12px; font-weight: 700; color: #10281e; background: #a9dcff; border-radius: 6px; padding: 0 5px; vertical-align: 1px; white-space: nowrap; }
+.bottag.beginner { background: #8fe3a0; }
+.bottag.intermediate { background: #8cc8ff; }
+.bottag.expert { background: #d3a6ff; }
+.bottag.cheater { background: #ff8a80; }
+.bots { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-top: 6px; }
+.bots button { padding: 6px 4px; font-size: 15px; }
+@media (max-width: 480px) { .bots { grid-template-columns: repeat(2, 1fr); } }
