@@ -33,7 +33,7 @@
   // computer players: lobby entries and game players with `bot` set to their level
   const BOT_LABEL = { beginner: 'Beginner', intermediate: 'Intermediate', expert: 'Expert', cheater: 'Cheater' };
   const BOT_NAMES = ['Chip', 'Domino', 'Pebble', 'Rocket', 'Ziggy', 'Biscuit', 'Pickles', 'Turbo', 'Waffles', 'Gizmo', 'Nugget', 'Bandit'];
-  const botTag = (p) => (p.bot ? ` <span class="bottag ${p.bot === 'cheater' ? 'cheat' : ''}">${BOT_LABEL[p.bot] || 'Computer'}</span>` : '');
+  const botTag = (p) => (p.bot ? ` <span class="bottag ${BOT_LABEL[p.bot] ? p.bot : ''}">${BOT_LABEL[p.bot] || 'Computer'}</span>` : '');
   const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const store = {
     get(k) { try { return JSON.parse(localStorage.getItem(k)); } catch { return null; } },
