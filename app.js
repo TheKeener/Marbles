@@ -1282,11 +1282,13 @@
     app.handingTo = null;
     app.handover = false;
     clearTimeout(handoverT);
-    store.del('marbles.host'); // the old saved game must never reopen this room
     const code = app.code;
     const old = app.peer;
     app.peer = null;
     try { old.destroy(); } catch { /* ignore */ }
+    // The old saved game must never reopen this room. Closing the connections saves it one last time,
+    // so this has to come after.
+    store.del('marbles.host');
     if (h.bow) {
       store.del('marbles.client');
       reset();
