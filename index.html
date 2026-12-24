@@ -4,16 +4,29 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Marbles</title>
+<!-- Link preview in chats. No og:url on purpose: it would drop the room code from the shared link. -->
+<meta name="description" content="Tap to play. No account needed.">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Marbles">
+<meta property="og:title" content="Join my marbles game">
+<meta property="og:description" content="Tap to play. No account needed.">
+<meta property="og:image" content="https://thekeener.github.io/Marbles/preview.jpg">
+<meta property="og:image:type" content="image/jpeg">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="A marbles board with a game in play">
+<meta name="twitter:card" content="summary_large_image">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 32 32%22%3E%3Ccircle cx=%2216%22 cy=%2216%22 r=%2214%22 fill=%22%23d22%22/%3E%3Ccircle cx=%2211%22 cy=%2211%22 r=%224%22 fill=%22%23fff%22 opacity=%22.7%22/%3E%3C/svg%3E">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Baloo+2:wght@500;700;800&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="style.css?v=8">
+<link rel="stylesheet" href="style.css?v=9">
 </head>
 <body>
 <header>
   <h1>Marbles</h1>
   <nav>
+    <button id="muteBtn" class="ghost" aria-label="Mute sounds" title="Mute sounds"><svg viewBox="0 0 24 24" aria-hidden="true"><path class="spk" d="M3 9v6h4l5 5V4L7 9z"/><path class="waves" d="M15.5 8.5a5 5 0 0 1 0 7M18.3 5.7a9 9 0 0 1 0 12.6"/><path class="slash" d="M4 3l17 18"/></svg></button>
     <button id="animBtn" class="ghost" aria-pressed="true"><span class="lg">Animations</span><span class="sm">Anim.</span> <b>on</b></button>
     <button id="rulesBtn" class="ghost">Rules</button>
     <button id="leaveBtn" class="ghost" hidden><span class="lg">Exit to menu</span><span class="sm">Exit</span></button>
@@ -48,7 +61,11 @@
   <div class="card">
     <h2 id="lobbyTitle">Waiting for players</h2>
     <p id="codeLine" class="code-line"></p>
+    <button id="copyBtn" class="ghost" hidden>Copy invite link</button>
     <p class="hint" id="lobbyHint"></p>
+    <h3>Board size</h3>
+    <div id="sizePick" class="sizes"></div>
+    <p class="hint" id="sizeHint"></p>
     <h3>Pick your color</h3>
     <div id="seatPick" class="seats"></div>
     <h3>Players</h3>
@@ -111,7 +128,8 @@
 <dialog id="toast"><p id="toastText"></p><form method="dialog"><button>OK</button></form></dialog>
 
 <script src="peerjs.min.js"></script>
-<script src="engine.js?v=8"></script>
-<script src="app.js?v=8"></script>
+<script src="engine.js?v=9"></script>
+<script src="sound.js?v=9"></script>
+<script src="app.js?v=9"></script>
 </body>
 </html>
