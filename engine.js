@@ -101,6 +101,7 @@
   // ---------- movement ----------
   // All forward destinations for player p's marble at `from` moving exactly n spaces.
   // Returns [{to, via}] where via is 'track' | 'finish' | 'center' | 'through'.
+  // Moving 2 from an inner corner goes through the middle to any inner corner, even back to the same one.
   function forwardDests(state, p, from, n) {
     const seat = state.players[p].seat, TRACK = trackLen(state), CORNERS = cornersOf(state);
     const out = [];
@@ -156,7 +157,8 @@
       else if (r === 2) {
         for (const c2 of CORNERS) {
           const to = { t: 'track', i: c2 };
-          if (!ownAt(state, p, to)) out.push({ to, via: 'through' });
+          // the corner this marble started from is free too: the marble itself has left it
+          if (sameLoc(to, from) || !ownAt(state, p, to)) out.push({ to, via: 'through' });
         }
       }
     }
@@ -195,7 +197,8 @@
       else if (r === 2) {
         for (const c2 of CORNERS) {
           const to = { t: 'track', i: c2 };
-          if (!ownAt(state, p, to)) out.push({ to, via: 'through' });
+          // the corner this marble started from is free too: the marble itself has left it
+          if (sameLoc(to, from) || !ownAt(state, p, to)) out.push({ to, via: 'through' });
         }
       }
     }

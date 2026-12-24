@@ -5,7 +5,7 @@
   const $ = (id) => document.getElementById(id);
   const PREFIX = 'cousins-marbles-v1-';
   // Bump with every release so a host and players on different cached versions get told to refresh.
-  const APP_VERSION = 9;
+  const APP_VERSION = 10;
   // Optional: ?peer=host:port uses a self-run PeerJS server instead of the free public one (for testing).
   const PEER_OPTS = (() => {
     const q = new URLSearchParams(location.search).get('peer');
@@ -287,9 +287,9 @@
   if (document.fonts && document.fonts.ready) document.fonts.ready.then(() => { drawnRot = null; if (app.state && !$('game').hidden) render(); });
 
   // The "you can pick this" marker: a dashed gold ring on a dark outline, so it reads on every marble color.
-  function addSelMarker(g) {
-    el('circle', { r: 22, class: 'selring-bg' }, g);
-    el('circle', { r: 22, class: 'selring' }, g);
+  function addSelMarker(g, r = 22) {
+    el('circle', { r, class: 'selring-bg' }, g);
+    el('circle', { r, class: 'selring' }, g);
     const ptr = el('g', { class: 'pointer' }, g);
     el('path', { d: 'M-10 -44 L10 -44 L0 -29 Z' }, ptr);
   }
@@ -421,13 +421,22 @@
     const st = app.state;
     const loc = st.marbles[p][m];
     const hit = targets.find((t) => E.locKey(t.loc) === E.locKey(loc) && (loc.t !== 'fin' || t.p === p) && loc.t !== 'home');
-    if (hit) return play(hit.mv.key);
+    if (hit) return playTarget(hit);
     if (srcs.has(id)) {
       // picking a marble only previews where it can go; tapping a preview confirms the move
       app.sel.pick = app.sel.pick === id ? null : id;
+      app.sel.pickedAt = Date.now();
       app.sel.manual = true;
       render();
     }
+  }
+
+  // A marble on an inner corner can go through the middle and back to its own spot. Tapping it a second
+  // time plays that, so a quick double tap (meant as one tap) must not count.
+  const isRoundTrip = (t) => !!t.mv.from && t.mv.kind !== 'swap' && E.sameLoc(t.mv.from, t.loc);
+  function playTarget(t) {
+    if (isRoundTrip(t) && Date.now() - (app.sel.pickedAt || 0) < 500) return;
+    play(t.mv.key);
   }
 
   function occupiedLoc(loc) {
@@ -503,6 +512,7 @@
       else if (app.sel.card && fromHome && app.sel.kind && app.sel.kind.startsWith('joker')) sub = 'Now tap the marble to replace.';
       else if (app.sel.card && (app.sel.pick || fromHome)) sub = 'Now tap where it goes.';
       else if (app.sel.card) sub = 'Now pick a marble, then where it goes.';
+      if (app.sel.pick && sourcesAndTargets().targets.some(isRoundTrip)) sub = 'Now tap where it goes, or tap the same marble again to go through the middle and back.';
     } else {
       status = `Waiting for ${esc(cur.name)}`;
       if (pend && pend.type === 'dice') sub = `${esc(cur.name)} rolled a ${pend.value}`;
@@ -557,12 +567,13 @@
       seen.add(k);
       const [x, y] = locXY(t.p, t.loc, 0);
       const occ = occupiedLoc(t.loc);
-      const g = el('g', { class: `target${occ ? ' occ' : ''}`, transform: `translate(${x} ${y})` }, layers.targets);
+      const back = isRoundTrip(t);
+      const g = el('g', { class: `target${occ && !back ? ' occ' : ''}`, transform: `translate(${x} ${y})` }, layers.targets);
       el('circle', { r: 24, class: 'hit' }, g);
       // no see-through copy on top of another marble: the colors would mix (red over blue looks purple)
       if (!occ) el('circle', { r: 15, class: 'ghost', fill: `url(#mg-${t.ghost || cur.color})` }, g);
-      addSelMarker(g);
-      g.addEventListener('click', () => play(t.mv.key));
+      addSelMarker(g, back ? 31 : 22); // the picked marble already has a ring, so this one goes around it
+      g.addEventListener('click', () => playTarget(t));
     }
 
     // players
@@ -1788,7 +1799,7 @@
     <ul>
       <li>New marbles come out onto your colored exit spot. You can't bring another out while one of yours is sitting there.</li>
       <li>You can't hop or land on your own marbles. You can hop other players' marbles, and landing exactly on one sends it home.</li>
-      <li>The middle hole is reached with an exact count from one of the inner corners. From the middle you need to move exactly 1 to any inner corner (or be swapped out). A move that reaches a corner with 2 to spare passes through the middle and lands on any inner corner. A 4 can go backward into or through the middle the same way.</li>
+      <li>The middle hole is reached with an exact count from one of the inner corners. From the middle you need to move exactly 1 to any inner corner (or be swapped out). A move that reaches a corner with 2 to spare passes through the middle and lands on any inner corner, even the one it started from. A 4 can go backward into or through the middle the same way.</li>
       <li>Getting into your finish needs an exact count. Finish spots are safe, but your own marbles there still block. A 4 can't back into your finish, but you can back up past it and come forward again.</li>
       <li>A marble on its own exit spot is <b>not</b> safe: it can be killed, and bringing a marble out onto an opponent sitting there kills it.</li>
       <li>Marbles already in your finish can move further in by any count that fits without hopping your own marbles. With 3 empty spots ahead you can move 1, 2 or 3, but not 4.</li>
