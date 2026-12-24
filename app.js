@@ -2,6 +2,7 @@
 {
   const E = window.MarblesEngine;
   const SFX = window.MarblesSound;
+  const AI = window.MarblesAI;
   const $ = (id) => document.getElementById(id);
   const PREFIX = 'cousins-marbles-v1-';
   // Bump with every release so a host and players on different cached versions get told to refresh.
@@ -27,6 +28,10 @@
   const COLOR_NAME = { red: 'Red', yellow: 'Yellow', green: 'Green', white: 'White', black: 'Black', blue: 'Blue', purple: 'Purple', pink: 'Pink', turquoise: 'Turquoise' };
   // these two are too dark to read as a small dot on the dark status panel
   const STATUS_DOT = { black: '#cfcfd8', purple: '#a04fe0' };
+  // computer players: lobby entries and game players with `bot` set to their level
+  const BOT_LABEL = { beginner: 'Beginner', intermediate: 'Intermediate', expert: 'Expert', cheater: 'Cheater' };
+  const BOT_NAMES = ['Chip', 'Domino', 'Pebble', 'Rocket', 'Ziggy', 'Biscuit', 'Pickles', 'Turbo', 'Waffles', 'Gizmo', 'Nugget', 'Bandit'];
+  const botTag = (p) => (p.bot ? ` <span class="bottag ${p.bot === 'cheater' ? 'cheat' : ''}">${BOT_LABEL[p.bot] || 'Computer'}</span>` : '');
   const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const store = {
     get(k) { try { return JSON.parse(localStorage.getItem(k)); } catch { return null; } },
@@ -46,7 +51,7 @@
     peer: null,
     conn: null,          // client -> host connection
     conns: new Map(),    // host: token -> connection
-    lobby: [],           // [{token, name, color, online}]
+    lobby: [],           // [{token, name, color, online, bot}]
     state: null,         // game state (full on host/local, redacted on client)
     me: -1,              // my player index in the game
     sel: { card: null, kind: null, pick: null },
@@ -358,7 +363,12 @@
   function isMyTurn() {
     const st = app.state;
     if (!st || st.phase !== 'play') return false;
-    return app.mode === 'local' || st.current === app.me;
+    return app.mode === 'local' ? !st.players[st.current].bot : st.current === app.me;
+  }
+  // On one device: the only person playing against computers, or -1 when there are several people.
+  function soloPlayer(st) {
+    const people = st.players.map((_, i) => i).filter((i) => !st.players[i].bot);
+    return app.mode === 'local' && people.length === 1 ? people[0] : -1;
   }
   function myLegal() {
     if (!isMyTurn() || app.busy) return [];
@@ -454,7 +464,7 @@
       return;
     }
     try {
-      app.state = E.applyMove(app.state, key, undefined, { ms });
+      app.state = E.applyMove(app.state, key, { ms });
     } catch (e) {
       console.error(e);
       toast('That move is not allowed.');
@@ -475,8 +485,9 @@
   function render() {
     const st = app.state;
     if (!st) return;
-    // rotate so that I sit at the bottom (local games: keep red at the bottom)
-    const meSeat = app.mode === 'local' || app.me < 0 ? 0 : st.players[app.me].seat;
+    // rotate so that I sit at the bottom (several people on one device: keep red at the bottom)
+    const solo = soloPlayer(st);
+    const meSeat = solo >= 0 ? st.players[solo].seat : app.mode === 'local' || app.me < 0 ? 0 : st.players[app.me].seat;
     geo = BOARDS[E.sizeOf(st)];
     viewRot = -geo.step * meSeat;
     drawStatic();
@@ -490,7 +501,8 @@
     const L = myLegal();
     const pend = st.pending;
     const cur = st.players[busy ? actor : st.current];
-    const handOwner = app.mode === 'local' ? st.current : app.me;
+    // on one device the hand is the current player's, but never a computer's
+    const handOwner = app.mode !== 'local' ? app.me : solo >= 0 ? solo : st.players[st.current].bot ? -1 : st.current;
 
     if (pend && pend.type === 'bonus') app.sel.card = pend.card;
     const fromHome = (() => { const C = candidates().filter((mv) => mv.kind !== 'roll'); return C.length > 0 && C.every((mv) => mv.from && mv.from.t === 'home'); })();
@@ -514,7 +526,7 @@
       else if (app.sel.card) sub = 'Now pick a marble, then where it goes.';
       if (app.sel.pick && sourcesAndTargets().targets.some(isRoundTrip)) sub = 'Now tap where it goes, or tap the same marble again to go through the middle and back.';
     } else {
-      status = `Waiting for ${esc(cur.name)}`;
+      status = cur.bot ? `${esc(cur.name)} is thinking…` : `Waiting for ${esc(cur.name)}`;
       if (pend && pend.type === 'dice') sub = `${esc(cur.name)} rolled a ${pend.value}`;
       if (pend && pend.type === 'split') sub = `${esc(cur.name)} is splitting a 7`;
       if (pend && pend.type === 'bonus') sub = `${esc(cur.name)} drew ${E.cardLabel(pend.card)}`;
@@ -531,7 +543,7 @@
     const playable = new Set(L.filter((mv) => mv.src === 'hand').map((mv) => mv.card));
     let handHTML = hand.map((c) => cardHTML(c, (isMyTurn() && !pend ? (playable.has(c) ? 'playable' : 'dead') : '') + (app.sel.card === c && !pend ? ' sel' : ''))).join('');
     if (pend && pend.type === 'bonus' && !busy && handOwner === st.current) handHTML = `<div>${cardHTML(pend.card, 'sel')}</div>` + handHTML;
-    $('hand').innerHTML = handHTML || '<span class="hint">No cards left this round.</span>';
+    $('hand').innerHTML = handHTML || (handOwner < 0 && app.mode === 'local' ? '' : '<span class="hint">No cards left this round.</span>');
 
     // action buttons
     const acts = [];
@@ -594,8 +606,8 @@
           ? `<span class="kickv">You voted to remove (${v.length}/${app.kickNeeded ? app.kickNeeded(i) : '?'})</span>`
           : `<button class="ghost mini" data-kick="${i}">Vote to remove${v.length ? ` (${v.length}/${app.kickNeeded ? app.kickNeeded(i) : '?'})` : ''}</button>`;
       }
-      if (app.mode === 'host' && app.handover && on && p.token !== myToken) extra += `<button class="mini" data-host="${esc(p.token || '')}">Make host</button>`;
-      return `<li class="${i === actor && st.phase === 'play' ? 'turn' : ''} ${on && !gone ? '' : 'off'}"><span class="dot" style="background:${COLOR_HEX[p.color][1]}"></span>${esc(p.name)}${winsBadge(p.wins)}${i === app.me && online ? ' (you)' : ''}${on ? '' : ' (away)'}${app.hostIdx === i ? ' <span class="hosttag">host</span>' : ''}<span class="meta">${tags}</span>${extra}</li>`;
+      if (app.mode === 'host' && app.handover && on && !p.bot && p.token !== myToken) extra += `<button class="mini" data-host="${esc(p.token || '')}">Make host</button>`;
+      return `<li class="${i === actor && st.phase === 'play' ? 'turn' : ''} ${on && !gone ? '' : 'off'}"><span class="dot" style="background:${COLOR_HEX[p.color][1]}"></span>${esc(p.name)}${botTag(p)}${winsBadge(p.wins)}${i === app.me && online ? ' (you)' : ''}${on ? '' : ' (away)'}${app.hostIdx === i ? ' <span class="hosttag">host</span>' : ''}<span class="meta">${tags}</span>${extra}</li>`;
     }).join('');
     renderRoom(st, amActive);
 
@@ -625,8 +637,8 @@
   }
 
   // ---------------- room controls: forfeit, vote to remove, host handover, watchers ----------------
-  // players whose vote is needed to remove player i: everyone still in the game and connected
-  const kickVoters = (st, i) => st.players.map((_, q) => q).filter((q) => q !== i && !E.isOut(st, q) && (!st.online || st.online[q] !== false));
+  // players whose vote is needed to remove player i: every person still in the game and connected
+  const kickVoters = (st, i) => st.players.map((_, q) => q).filter((q) => q !== i && !st.players[q].bot && !E.isOut(st, q) && (!st.online || st.online[q] !== false));
   app.kickNeeded = (i) => kickVoters(app.state, i).length;
   let forfeitArmed = 0;
   function renderRoom(st, amActive) {
@@ -679,7 +691,7 @@
   }
   function overActionsHTML(st) {
     const out = [];
-    const remaining = st.players.map((_, i) => i).filter((i) => !E.isOut(st, i));
+    const remaining = st.players.map((_, i) => i).filter((i) => !E.isOut(st, i) && !st.players[i].bot); // whose vote counts
     if (st.canContinue) {
       const nextPlace = E.ORD[(st.places || []).length];
       const votes = st.votes || [];
@@ -703,7 +715,7 @@
   }
 
   // ---------------- board size ----------------
-  const isOn = (p) => (app.mode === 'host' ? p.token === myToken || app.conns.has(p.token) : p.online !== false);
+  const isOn = (p) => !!p.bot || (app.mode === 'host' ? p.token === myToken || app.conns.has(p.token) : p.online !== false);
   // how many people the next game has to seat
   function groupSize() {
     const n = app.mode === 'local' && app.state ? app.state.players.length : app.lobby.filter(isOn).length;
@@ -790,9 +802,9 @@
     if (!st.stats || st.stats.length !== st.players.length) return '';
     const S = st.stats;
     const names = (ids) => ids.map((i) => esc(st.players[i].name)).join(' &amp; ');
-    const top = (f) => {
-      const best = Math.max(...S.map(f));
-      return { best, ids: S.map((x, i) => i).filter((i) => f(S[i]) === best) };
+    const top = (f, who = S.map((x, i) => i)) => {
+      const best = Math.max(0, ...who.map((i) => f(S[i])));
+      return { best, ids: who.filter((i) => f(S[i]) === best) };
     };
     const rows = [];
     const add = (label, text) => rows.push(`<li><b>${label}:</b> ${text}</li>`);
@@ -803,7 +815,8 @@
     add('Kill Hungry', k.best > 0 ? `${names(k.ids)} Killed ${k.best} ${plural(k.best, 'marble', 'marbles')}` : 'N/A');
     const d = top((x) => x.spaces);
     add('Distance Runner', d.best > 0 ? `${names(d.ids)} traversed ${d.best} ${plural(d.best, 'space', 'spaces')}` : 'N/A');
-    const y = top((x) => Math.round(x.ms / 6000) / 10);
+    // computers don't waste anyone's time, so Yapper is between the people
+    const y = top((x) => Math.round(x.ms / 6000) / 10, S.map((x, i) => i).filter((i) => !st.players[i].bot));
     add('Yapper', y.best > 0 ? `${names(y.ids)} wasted ${y.best} ${plural(y.best, 'minute', 'minutes')}` : 'N/A');
     // hidden award: only shows when someone holds (or shares) all four awards above, which also
     // means they killed at least once, so they can't be a Pacifist
@@ -1198,12 +1211,12 @@
     // (players who bowed out or dropped are left out, watchers get a seat), up to 8.
     if (act === 'again' && sizeProblem()) return;
     const players = app.mode === 'host' ? nextGamePlayers(st)
-      : st.players.map((p) => ({ token: p.token, name: p.name, color: p.color, wins: p.wins || 0 }));
+      : st.players.map((p) => ({ token: p.token, name: p.name, color: p.color, wins: p.wins || 0, bot: p.bot }));
     $('winBox').hidden = true;
     if (act === 'again') {
       if (players.length < 2) { toast('You need at least 2 players for a new game.'); return; }
       if (app.mode !== 'host') app.lobby = players.map((p) => Object.assign({}, app.lobby.find((l) => l.token === p.token) || {}, p));
-      app.state = E.newGame(players, undefined, app.size);
+      app.state = E.newGame(players, app.size);
       app.seenLog = 0;
       app.sel = { card: null, kind: null, pick: null };
       return afterStateChange();
@@ -1240,15 +1253,19 @@
   function send(conn, msg) { try { if (conn && conn.open) conn.send(msg); } catch (e) { console.warn(e); } }
   const genCode = () => Array.from({ length: 4 }, () => 'ABCDEFGHJKMNPQRSTUVWXYZ'[Math.floor(Math.random() * 23)]).join('');
 
-  // lobby entries in the order the next game seats them: current players first, then watchers
+  // lobby entries in the order the next game seats them: current players first, then watchers, then
+  // computers (so a computer gives up its seat before a person does)
   function nextGamePlayers(st) {
     const inGame = (t) => st && st.players.some((pl) => pl.token === t);
     const winsOf = (t) => { const pl = st && st.players.find((x) => x.token === t); return pl ? pl.wins || 0 : null; };
-    app.lobby = app.lobby.filter((p) => p.token === myToken || app.conns.has(p.token));
+    app.lobby = app.lobby.filter(isOn);
     for (const p of app.lobby) { const w = winsOf(p.token); if (w != null) p.wins = w; if (!p.color) p.color = nextFreeColor(); }
     app.lobby = app.lobby.filter((p) => inGame(p.token)).concat(app.lobby.filter((p) => !inGame(p.token)));
-    return app.lobby.filter((p) => p.color).slice(0, E.MAX_PLAYERS).map((p) => ({ token: p.token, name: p.name, color: p.color, wins: p.wins || 0 }));
+    app.lobby = peopleFirst(app.lobby);
+    return app.lobby.filter((p) => p.color).slice(0, E.MAX_PLAYERS).map((p) => ({ token: p.token, name: p.name, color: p.color, wins: p.wins || 0, bot: p.bot }));
   }
+
+  const peopleFirst = (list) => list.filter((p) => !p.bot).concat(list.filter((p) => p.bot));
 
   function hostKick(voter, target) {
     const st = app.state;
@@ -1274,7 +1291,7 @@
     send(conn, { t: 'takeover', code: app.code, lobby: app.lobby, state: app.state, size: app.size, v: APP_VERSION });
     setStatusNote('Handing the game over…');
     clearTimeout(handoverT);
-    handoverT = setTimeout(() => { if (app.handingTo) { app.handingTo = null; toast('The handover did not go through. You are still the host.'); render(); } }, 8000);
+    handoverT = setTimeout(() => { if (app.handingTo) { app.handingTo = null; toast('The handover did not go through. You are still the host.'); render(); driveBots(); } }, 8000);
   }
   function finishHandover() {
     const h = app.handingTo;
@@ -1327,12 +1344,12 @@
 
   function hostSave() {
     if (app.mode !== 'host') return;
-    store.set('marbles.host', { code: app.code, lobby: app.lobby.map(({ token, name, color, wins }) => ({ token, name, color, wins })), state: app.state, size: app.size, at: Date.now() });
+    store.set('marbles.host', { code: app.code, lobby: app.lobby.map(({ token, name, color, wins, bot }) => ({ token, name, color, wins, bot })), state: app.state, size: app.size, at: Date.now() });
   }
 
   function hostBroadcast() {
     if (app.state) {
-      app.state.online = app.state.players.map((pl) => pl.token === myToken || app.conns.has(pl.token));
+      app.state.online = app.state.players.map((pl) => !!pl.bot || pl.token === myToken || app.conns.has(pl.token));
       if (app.state.kickVotes) for (const k of Object.keys(app.state.kickVotes)) if (app.state.online[k]) delete app.state.kickVotes[k];
       app.hostIdx = app.state.players.findIndex((pl) => pl.token === myToken);
     }
@@ -1344,7 +1361,7 @@
         red.players = red.players.map(({ token: t, ...rest }) => rest);
         send(conn, { t: 'state', state: red, me: idx, v: APP_VERSION, host: app.hostIdx, watchers: app.watchers, size: app.size });
       } else {
-        send(conn, { t: 'lobby', lobby: app.lobby.map(({ name, color, wins, token: t }) => ({ name, color, wins, online: t === myToken || app.conns.has(t), you: t === token })), size: app.size });
+        send(conn, { t: 'lobby', lobby: app.lobby.map(({ name, color, wins, bot, token: t }) => ({ name, color, wins, bot, online: isOn({ bot, token: t }), you: t === token })), size: app.size });
       }
     }
     hostSave();
@@ -1397,6 +1414,7 @@
     if (!msg || typeof msg !== 'object') return;
     const token = String(msg.token || '');
     if (token) (app.lastSeen || (app.lastSeen = new Map())).set(token, Date.now());
+    if (msg.anim != null) conn.watching = !!msg.anim; // whether this player has animations on, see watchTime
     if (msg.t === 'ping') { send(conn, { t: 'pong' }); if (msg.sync && app.conns.get(token) === conn) refreshHost(); return; }
     if (msg.t === 'hello') {
       if (!token) return;
@@ -1414,7 +1432,7 @@
           entry = { token, name, color: nextFreeColor() };
         } else {
           if (app.lobby.length >= E.MAX_PLAYERS) app.lobby = app.lobby.filter(isOn); // give up the places of people who left
-          if (app.lobby.length >= E.MAX_PLAYERS) { send(conn, { t: 'error', msg: 'That game is full.' }); return; }
+          if (app.lobby.length >= E.MAX_PLAYERS) { send(conn, { t: 'error', msg: `That game is full.${app.lobby.some((p) => p.bot) ? ' The host can remove a computer player to make room.' : ''}` }); return; }
           entry = { token, name, color: nextFreeColor() };
         }
         app.lobby.push(entry);
@@ -1426,7 +1444,7 @@
     const entry = app.lobby.find((p) => p.token === token);
     if (!entry || app.conns.get(token) !== conn) return;
     if (msg.t === 'color' && !app.state) {
-      if (E.COLORS.includes(msg.color) && !colorTaken(msg.color)) entry.color = msg.color;
+      if (E.COLORS.includes(msg.color)) takeColor(entry, msg.color);
       refreshHost();
     } else if (msg.t === 'vote' && app.state) {
       const idx = app.state.players.findIndex((pl) => pl.token === token);
@@ -1450,7 +1468,7 @@
     } else if (msg.t === 'move' && app.state) {
       const idx = app.state.players.findIndex((pl) => pl.token === token);
       if (idx !== app.state.current) return;
-      try { app.state = E.applyMove(app.state, String(msg.key), undefined, { ms: Number(msg.ms) || 0 }); } catch { send(conn, { t: 'error', msg: 'That move is not allowed.' }); }
+      try { app.state = E.applyMove(app.state, String(msg.key), { ms: Number(msg.ms) || 0 }); } catch { send(conn, { t: 'error', msg: 'That move is not allowed.' }); }
       afterStateChange();
     }
   }
@@ -1463,7 +1481,7 @@
     const go = () => {
       const conn = app.peer.connect(PREFIX + code, { reliable: true });
       app.conn = conn;
-      conn.on('open', () => { dropInvite(); app.lastPong = Date.now(); send(conn, { t: 'hello', token: myToken, name: myName(), v: APP_VERSION }); $('startMsg').textContent = ''; $('lobbyMsg').textContent = ''; });
+      conn.on('open', () => { dropInvite(); app.lastPong = Date.now(); send(conn, { t: 'hello', token: myToken, name: myName(), v: APP_VERSION, anim: settings.anim }); $('startMsg').textContent = ''; $('lobbyMsg').textContent = ''; });
       conn.on('data', (msg) => { if (app.conn === conn) { app.lastPong = Date.now(); clientHandle(msg); } });
       conn.on('close', () => {
         if (app.mode !== 'client' || app.conn !== conn) return;
@@ -1551,7 +1569,86 @@
     show('game');
     render();
     if (!$('winBox').hidden) renderWinActs();
+    driveBots();
   }
+
+  // ---------------- computer players ----------------
+  // They run on the host's device (or the one device). Thinking happens in a worker, starting while the
+  // last move is still being animated; the move is made once everyone has had time to see that.
+  const BOT_PAUSE_MS = 800, BOT_STUCK_MS = 12000;
+  let botJob = null, botSeenLog = 0, botWorker = null, botAsk = 0;
+  const botAnswers = new Map(); // question id -> resolve
+
+  function driveBots() {
+    const st = app.state;
+    if ((app.mode !== 'host' && app.mode !== 'local') || !st || st.phase !== 'play' || !st.players[st.current].bot) { botJob = null; return; }
+    if (botJob && botJob.st === st) return;
+    const job = botJob = { st };
+    const current = () => botJob === job && app.state === st && !app.handingTo;
+    const readyAt = Date.now() + watchTime(st);
+    const p = st.current, level = st.players[p].bot;
+    const thinking = askBot(st, p, level);
+    (async () => {
+      const key = await thinking;
+      // Let the animations finish. They stand still in a background tab, which mustn't hold up other
+      // people in the room; with nobody else there, the game simply waits for you to come back.
+      while (current() && (Date.now() < readyAt || (app.busy && !(document.hidden && app.conns.size)))) await wait(100);
+      if (current()) await wait(BOT_PAUSE_MS);
+      if (botJob === job) botJob = null;
+      if (app.state !== st || app.handingTo || (app.mode !== 'host' && app.mode !== 'local')) return;
+      const legal = E.legalMoves(st);
+      app.state = E.applyMove(st, legal.some((mv) => mv.key === key) ? key : legal[0].key);
+      afterStateChange();
+    })();
+  }
+  // When this screen isn't animating (switched off, or in the background) but another player's is, give
+  // them about as long as it takes to show what just happened.
+  function watchTime(st) {
+    const last = st.log.length ? st.log[st.log.length - 1].id : 0;
+    const fresh = st.log.filter((l) => l.id > botSeenLog || botSeenLog > last); // a new game counts from 1 again
+    botSeenLog = last;
+    if (app.mode !== 'host' || ![...app.conns.values()].some((c) => c.watching) || (settings.anim && !document.hidden)) return 0;
+    let ms = 0;
+    for (const l of fresh) {
+      if (l.anim) ms += l.anim.swap ? 450 : 200 * (l.anim.path || []).length;
+      if (l.roll) ms += 2600;
+      if (l.draw) ms += 2300;
+      if (l.shuffle) ms += 1900;
+      if (l.deal) ms += 500 + 220 * l.deal.length;
+      if (l.skip || l.noMove || l.win) ms += 1500;
+    }
+    return Math.min(ms, 12000);
+  }
+  function askBot(st, p, level) {
+    // only the Cheater gets to see the real game; the others see what a person in that seat would
+    const view = Object.assign({}, level === 'cheater' ? st : E.redact(st, p), { log: [] });
+    const here = () => { try { return AI.choose(view, p, level, { ms: 250 }); } catch (e) { console.error(e); return null; } };
+    if (botWorker === null) {
+      try {
+        botWorker = new Worker('ai.js?v=' + APP_VERSION);
+        botWorker.onmessage = (e) => { const f = botAnswers.get(e.data.id); if (f) f(e.data.key); };
+        botWorker.onerror = (e) => { console.warn('worker', e.message); botWorker = false; for (const f of botAnswers.values()) f(null, true); };
+      } catch { botWorker = false; }
+    }
+    if (!botWorker) return Promise.resolve(here());
+    const id = ++botAsk;
+    return new Promise((resolve) => {
+      const t = setTimeout(() => finish(null, true), BOT_STUCK_MS);
+      const finish = (key, failed) => { clearTimeout(t); botAnswers.delete(id); resolve(failed ? here() : key); };
+      botAnswers.set(id, finish);
+      botWorker.postMessage({ id, state: view, p, level });
+    });
+  }
+
+  function addBot(level) {
+    if ((app.mode !== 'host' && app.mode !== 'local') || app.state || !BOT_LABEL[level] || app.lobby.length >= E.MAX_PLAYERS) return;
+    const free = BOT_NAMES.filter((n) => !nameTaken(n, null));
+    const name = free.length ? free[Math.floor(Math.random() * free.length)] : `Computer ${app.lobby.length + 1}`;
+    app.lobby.push({ token: 'bot-' + Math.random().toString(36).slice(2), name, color: nextFreeColor(), bot: level });
+    if (app.mode === 'host') refreshHost(); else renderLobby();
+  }
+  $('botBtns').innerHTML = AI.LEVELS.map((l) => `<button class="ghost" data-bot="${l}">${BOT_LABEL[l]}</button>`).join('');
+  $('botBtns').addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) addBot(b.dataset.bot); });
 
   // ---------------- lobby ----------------
   function myName() { return ($('nameIn').value || '').trim().slice(0, 16) || 'Player'; }
@@ -1561,10 +1658,12 @@
     $('lobbyTitle').textContent = isLocal ? 'Set up players' : 'Waiting for players';
     $('codeLine').innerHTML = isLocal ? '' : `Room code <b>${esc(app.code || '')}</b>`;
     $('lobbyHint').textContent = isLocal
-      ? 'Everyone plays on this screen and takes turns. For each player, pick a color, type a name and press Add player. Add 2 to 8 players.'
+      ? 'Everyone plays on this screen and takes turns. For each player, pick a color, type a name and press Add player. 2 to 8 players, computers included.'
       : isHost ? 'Send your cousins the invite link, or tell them the code to type in on this same page.'
         : 'You are in! The host will start the game once everyone has joined.';
     $('localAdd').hidden = !isLocal;
+    $('botAdd').hidden = !(isHost || isLocal);
+    $('botBtns').querySelectorAll('button').forEach((b) => { b.disabled = app.lobby.length >= E.MAX_PLAYERS; });
     $('copyBtn').hidden = isLocal || !app.code;
     $('sizePick').innerHTML = sizeButtons(isHost || isLocal);
     $('sizeHint').textContent = isHost || isLocal ? 'With empty seats, players are spread evenly around the board.' : 'The host picks the board.';
@@ -1576,21 +1675,21 @@
     $('seatPick').innerHTML = E.COLORS.map((c) => {
         const owner = taken.get(c);
         const meHere = isLocal ? c === app.localColor && !owner : owner && mine && owner === mine;
-        return `<button class="seat" data-color="${c}" aria-pressed="${meHere}" ${full || (owner && !meHere) ? 'disabled' : ''} style="background:radial-gradient(circle at 35% 30%, ${COLOR_HEX[c][0]}, ${COLOR_HEX[c][1]} 50%, ${COLOR_HEX[c][2]})" aria-label="${COLOR_NAME[c]}">${COLOR_NAME[c]}</button>`;
+        return `<button class="seat" data-color="${c}" aria-pressed="${meHere}" ${full || (owner && !owner.bot && !meHere) ? 'disabled' : ''} style="background:radial-gradient(circle at 35% 30%, ${COLOR_HEX[c][0]}, ${COLOR_HEX[c][1]} 50%, ${COLOR_HEX[c][2]})" aria-label="${COLOR_NAME[c]}">${COLOR_NAME[c]}</button>`;
       }).join('');
     // the next game's players in turn order, then anyone who has dropped off or is over the limit
-    const next = app.lobby.filter((p) => isOn(p) && p.color).slice(0, E.MAX_PLAYERS);
+    const next = peopleFirst(app.lobby).filter((p) => isOn(p) && p.color).slice(0, E.MAX_PLAYERS);
     const sorted = E.seatPlayers(next, Math.max(app.size, E.sizeFor(next.length)));
     const rest = app.lobby.filter((p) => !next.includes(p));
-    const row = (p, note) => `<li class="${isOn(p) ? '' : 'off'}"><span class="dot" style="background:${p.color ? COLOR_HEX[p.color][1] : 'transparent'}"></span>${esc(p.name)}${winsBadge(p.wins)}${(isHost ? p.token === myToken : p.you) ? ' (you)' : ''}<span class="meta">${note || COLOR_NAME[p.color]}</span>${isLocal ? `<button class="ghost rm" data-rm="${esc(p.token)}" aria-label="Remove ${esc(p.name)}">✕</button>` : ''}</li>`;
-    $('lobbyList').innerHTML = sorted.map((p) => row(p)).concat(rest.map((p) => row(p, isOn(p) ? 'watching' : 'away'))).join('');
+    const row = (p, note) => `<li class="${isOn(p) ? '' : 'off'}"><span class="dot" style="background:${p.color ? COLOR_HEX[p.color][1] : 'transparent'}"></span>${esc(p.name)}${botTag(p)}${winsBadge(p.wins)}${(isHost ? p.token === myToken : p.you) ? ' (you)' : ''}<span class="meta">${note || COLOR_NAME[p.color]}</span>${isLocal || (isHost && p.bot) ? `<button class="ghost rm" data-rm="${esc(p.token)}" aria-label="Remove ${esc(p.name)}">✕</button>` : ''}</li>`;
+    $('lobbyList').innerHTML = sorted.map((p) => row(p)).concat(rest.map((p) => row(p, p.bot ? 'no seat' : isOn(p) ? 'watching' : 'away'))).join('');
     $('lobbyList').querySelectorAll('.rm').forEach((b) => b.addEventListener('click', () => {
       app.lobby = app.lobby.filter((p) => p.token !== b.dataset.rm);
-      renderLobby();
+      if (isHost) refreshHost(); else renderLobby();
     }));
     $('startGameBtn').hidden = !(isHost || isLocal);
     const canStart = isHost || isLocal;
-    const problem = canStart && next.length < 2 ? 'Need at least 2 players to start.' : sizeProblem();
+    const problem = canStart && next.length < 2 ? 'Need at least 2 players to start. A computer player counts.' : sizeProblem();
     $('startGameBtn').disabled = !!problem;
     const msg = $('lobbyMsg');
     if (problem) msg.textContent = lobbyProblem = problem;
@@ -1630,10 +1729,10 @@
     const b = e.target.closest('.seat');
     if (!b || b.disabled) return;
     const c = b.dataset.color;
-    if (app.mode === 'local') { app.localColor = c; renderLobby(); $('localName').focus(); return; }
+    if (app.mode === 'local') { takeColor(null, c); app.localColor = c; renderLobby(); $('localName').focus(); return; }
     if (app.mode === 'host') {
       const me = app.lobby.find((p) => p.token === myToken);
-      if (!colorTaken(c)) me.color = c;
+      takeColor(me, c);
       refreshHost();
     } else if (app.mode === 'client') send(app.conn, { t: 'color', color: c, token: myToken });
   });
@@ -1650,6 +1749,14 @@
     renderLobby();
   });
   const colorTaken = (c) => app.lobby.some((p) => p.color === c);
+  // Give `entry` a color (null: just free it up). A computer player steps aside for a person.
+  function takeColor(entry, c) {
+    const owner = app.lobby.find((p) => p.color === c);
+    if (owner === entry || (owner && !owner.bot)) return;
+    const old = entry ? entry.color : nextFreeColor();
+    if (owner) owner.color = old;
+    if (entry) entry.color = c;
+  }
   // default color for a new player: one of the six originals while any is free, then an extra.
   // null once all nine are taken, which only happens to people watching a full room.
   function nextFreeColor() {
@@ -1659,9 +1766,9 @@
 
   $('startGameBtn').addEventListener('click', () => {
     if (sizeProblem()) return;
-    const players = app.mode === 'host' ? nextGamePlayers(null) : app.lobby.map((p) => ({ name: p.name, color: p.color, token: p.token, wins: p.wins || 0 }));
+    const players = app.mode === 'host' ? nextGamePlayers(null) : app.lobby.map((p) => ({ name: p.name, color: p.color, token: p.token, wins: p.wins || 0, bot: p.bot }));
     if (players.length < 2) return;
-    app.state = E.newGame(players, undefined, app.size);
+    app.state = E.newGame(players, app.size);
     app.seenLog = 0;
     afterStateChange();
   });
@@ -1812,7 +1919,16 @@
       <li>A skipped player keeps their cards and can play later in the round if a move opens up. When nobody can move, the round ends.</li>
       <li>The dealer moves one seat clockwise each round, and the player after the dealer starts.</li>
       <li>The first player to get all four marbles home wins. With 3 or more players, everyone else can agree to keep playing for 2nd place, 3rd place and so on.</li>
-    </ul>`;
+    </ul>
+    <h3>Computer players</h3>
+    <p>Whoever starts the game can add computer players to fill seats, or to play alone. They follow the same rules as everyone else.</p>
+    <table>
+      <tr><th>Beginner</th><td>Mostly plays at random, with the odd good move</td></tr>
+      <tr><th>Intermediate</th><td>Finishes, kills and stays out of danger, but doesn't think ahead</td></tr>
+      <tr><th>Expert</th><td>Thinks ahead and plays the odds. It only sees its own cards.</td></tr>
+      <tr><th>Cheater</th><td>Sees everyone's cards, the deck, every roll to come and the next shuffle</td></tr>
+    </table>
+    <p>If no person is still playing, the game ends.</p>`;
   $('rulesBtn').addEventListener('click', () => $('rules').showModal());
   // clicking the dark area outside a popup closes it
   for (const id of ['rules', 'toast']) {
@@ -1829,7 +1945,7 @@
   // connection if the host doesn't answer, and as a last resort quietly reloads (which rejoins).
   const PING_MS = 8000, HOST_AWAY_MS = 75000, CLIENT_STALE_MS = 20000;
   setInterval(() => {
-    if (app.mode === 'client' && app.conn && app.conn.open) send(app.conn, { t: 'ping', token: myToken });
+    if (app.mode === 'client' && app.conn && app.conn.open) send(app.conn, { t: 'ping', token: myToken, anim: settings.anim });
     if (app.mode === 'client' && document.visibilityState === 'visible' && app.conn && app.lastPong && Date.now() - app.lastPong > CLIENT_STALE_MS) rebuildClient();
     if (app.mode === 'host' && app.lastSeen) {
       let changed = false;

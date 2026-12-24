@@ -74,6 +74,11 @@
       <input id="localName" maxlength="16" placeholder="Player name">
       <button id="localAddBtn">Add player</button>
     </div>
+    <div id="botAdd" hidden>
+      <h3>Add a computer player</h3>
+      <div id="botBtns" class="bots"></div>
+      <p class="hint">Beginner mostly guesses, Intermediate plays sensibly, Expert thinks ahead. Cheater sees everyone's cards, the deck and every roll to come.</p>
+    </div>
     <div class="row">
       <button id="startGameBtn" hidden>Start the game</button>
     </div>
@@ -130,6 +135,7 @@
 <script src="peerjs.min.js"></script>
 <script src="engine.js?v=10"></script>
 <script src="sound.js?v=10"></script>
+<script src="ai.js?v=10"></script>
 <script src="app.js?v=10"></script>
 </body>
 </html>
