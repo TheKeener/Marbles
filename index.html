@@ -20,9 +20,11 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Baloo+2:wght@500;700;800&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="style.css?v=10">
+<link rel="stylesheet" href="style.css?v=11">
+<script src="festive.js?v=11"></script>
 </head>
 <body>
+<div id="scene" aria-hidden="true"></div>
 <header>
   <h1>Marbles</h1>
   <nav>
@@ -53,6 +55,10 @@
       <button id="resumeBtn" class="ghost" hidden>Resume my last hosted game</button>
     </div>
     <p id="startMsg" class="msg" role="status"></p>
+    <div class="festive">
+      <button id="festiveBtn" class="ghost" aria-pressed="true">Festive themes <b>on</b></button>
+      <p class="hint">The game dresses up for Christmas all December. This only changes your own screen.</p>
+    </div>
   </div>
 </section>
 
@@ -133,9 +139,9 @@
 <dialog id="toast"><p id="toastText"></p><form method="dialog"><button>OK</button></form></dialog>
 
 <script src="peerjs.min.js"></script>
-<script src="engine.js?v=10"></script>
-<script src="sound.js?v=10"></script>
-<script src="ai.js?v=10"></script>
-<script src="app.js?v=10"></script>
+<script src="engine.js?v=11"></script>
+<script src="sound.js?v=11"></script>
+<script src="ai.js?v=11"></script>
+<script src="app.js?v=11"></script>
 </body>
 </html>

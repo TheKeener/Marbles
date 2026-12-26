@@ -3,10 +3,11 @@
   const E = window.MarblesEngine;
   const SFX = window.MarblesSound;
   const AI = window.MarblesAI;
+  const Festive = window.MarblesFestive;
   const $ = (id) => document.getElementById(id);
   const PREFIX = 'cousins-marbles-v1-';
   // Bump with every release so a host and players on different cached versions get told to refresh.
-  const APP_VERSION = 10;
+  const APP_VERSION = 11;
   // Optional: ?peer=host:port uses a self-run PeerJS server instead of the free public one (for testing).
   const PEER_OPTS = (() => {
     const q = new URLSearchParams(location.search).get('peer');
@@ -139,7 +140,7 @@
   function drawStatic() {
     const st = app.state;
     const size = E.sizeOf(st);
-    const key = size + '|' + viewRot + '|' + st.players.map((p) => p.seat + p.color + p.name).join(',');
+    const key = size + '|' + viewRot + '|' + Festive.on + '|' + st.players.map((p) => p.seat + p.color + p.name).join(',');
     if (drawnRot === key) return;
     drawnRot = key;
     svg.textContent = '';
@@ -159,14 +160,22 @@
     }
     // the wooden board: a square for 4, an octagon for 6 and 8, always standing on a flat side
     const pts = [];
-    for (let i = 0; i < geo.sides; i++) { const a = (360 / geo.sides) * (i + 0.5) * deg; pts.push((geo.R * Math.cos(a)).toFixed(1) + ',' + (geo.R * Math.sin(a)).toFixed(1)); }
-    el('polygon', { points: pts.join(' '), fill: 'url(#wood)', stroke: '#4d2408', 'stroke-width': 6 }, svg);
-    el('polygon', { points: pts.join(' '), fill: 'url(#grain)' }, svg);
+    for (let i = 0; i < geo.sides; i++) { const a = (360 / geo.sides) * (i + 0.5) * deg; pts.push([geo.R * Math.cos(a), geo.R * Math.sin(a)]); }
+    if (Festive.on) {
+      const track = Array.from({ length: E.trackLen(st) }, (_, i) => trackXY(i));
+      const lanes = Array.from({ length: size }, (_, k) => [[finXY(k, 0), finXY(k, 3)], [homeXY(k, 0), homeXY(k, 3)]]).flat();
+      el('g', {}, svg).innerHTML = Festive.board(size, pts, track, lanes);
+    } else {
+      const outline = pts.map(([x, y]) => x.toFixed(1) + ',' + y.toFixed(1)).join(' ');
+      el('polygon', { points: outline, fill: 'url(#wood)', stroke: '#4d2408', 'stroke-width': 6 }, svg);
+      el('polygon', { points: outline, fill: 'url(#grain)' }, svg);
+    }
     // a player's color marks their seat; empty seats show a color nobody has
     const seatColors = E.seatColors(st.players, size);
     const holes = el('g', {}, svg);
     const hole = (x, y, color) => {
       el('circle', { cx: x, cy: y, r: 11, class: 'hole' }, holes);
+      if (color && Festive.on) el('circle', { cx: x, cy: y, r: 15, class: 'spot-halo' }, holes);
       if (color) el('circle', { cx: x, cy: y, r: 15, class: 'spot-ring', stroke: COLOR_HEX[color][1], opacity: .85 }, holes);
     };
     for (let i = 0; i < E.trackLen(st); i++) hole(...trackXY(i), i % 14 === 9 ? seatColors[Math.floor(i / 14)] : null);
@@ -1890,6 +1899,20 @@
   }
   $('leaveBtn').addEventListener('click', () => leave(false));
 
+  // ---------------- festive themes ----------------
+  // Each player's own choice, remembered on their device. refreshFestive also runs when the page
+  // comes back to the front, since the month may have changed meanwhile.
+  function renderFestiveBtn() {
+    const b = $('festiveBtn');
+    b.setAttribute('aria-pressed', Festive.wanted());
+    b.querySelector('b').textContent = Festive.wanted() ? 'on' : 'off';
+  }
+  function refreshFestive() {
+    if (Festive.apply() && app.state && !$('game').hidden && !app.busy) render();
+  }
+  $('festiveBtn').addEventListener('click', () => { Festive.setWanted(!Festive.wanted()); renderFestiveBtn(); });
+  renderFestiveBtn();
+
   // ---------------- rules ----------------
   $('rulesBody').innerHTML = `
     <h2>How to play</h2>
@@ -1975,6 +1998,7 @@
   }
   function onBackToFront() {
     if (document.visibilityState !== 'visible') return;
+    refreshFestive();
     if (app.mode === 'client') {
       if (!app.conn || !app.conn.open) return rebuildClient();
       const asked = Date.now();

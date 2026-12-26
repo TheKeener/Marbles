@@ -317,3 +317,27 @@ button.mini { min-height: 32px; padding: 2px 12px; font-size: 14px; border-radiu
 .bots { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-top: 6px; }
 .bots button { padding: 6px 4px; font-size: 15px; }
 @media (max-width: 480px) { .bots { grid-template-columns: repeat(2, 1fr); } }
+
+/* festive themes: the switch on the main menu, and the Christmas look (festive.js draws the art) */
+.festive { margin-top: 20px; padding-top: 16px; border-top: 1px solid rgba(255,255,255,.15); }
+.festive .hint { font-size: 15px; }
+#festiveBtn[aria-pressed="false"] { opacity: .7; }
+#scene { display: none; }
+.christmas {
+  --panel: rgba(6, 16, 34, .74); --muted: #dfe6e4; --deep: #0e2136;
+  background: #0a1836;
+}
+.christmas body { background: none; }
+/* as tall as the page gets when a phone hides its address bar, so the scene never jumps */
+.christmas #scene { display: block; position: fixed; top: 0; left: 0; width: 100%; height: 100vh; height: 100lvh; z-index: -1; background: #0a1836 0 0 / 100% 100% no-repeat; pointer-events: none; }
+.christmas h1 { text-shadow: 0 2px 6px rgba(0,0,0,.55); }
+.christmas button.ghost, .christmas .size[aria-pressed="false"] { background: var(--panel); border-color: rgba(255,255,255,.45); }
+.christmas .plist li { background: var(--panel); }
+.christmas .plist li.turn { background: #56553c; }
+.christmas .pile .count, .christmas dialog { background: var(--deep); }
+.christmas .wincard { background: rgba(14, 33, 54, .95); }
+.christmas .hosttag, .christmas .bottag { color: var(--deep); }
+.christmas .plabel { color: #fff; text-shadow: 0 1px 3px #000, 0 0 6px rgba(0,0,0,.6); }
+.christmas .pname { stroke: rgba(0,0,0,.75); stroke-width: 6px; }
+.christmas .pcard.back, .christmas .mcard.back { background: var(--card-back) center / 100% 100% no-repeat; border: 0; }
+.christmas .spot-halo { fill: none; stroke: rgba(255,250,240,.3); stroke-width: 9; }
