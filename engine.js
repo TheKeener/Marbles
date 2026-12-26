@@ -517,6 +517,7 @@
     if (state.deck.length === 0) {
       state.deck = shuffleCards(state, state.discard);
       state.discard = [];
+      if (state.deck.length) state.reshuffled = true;
       if (state.deck.length) log(state, 'The deck ran out, so the discard pile was shuffled back in', { shuffle: true });
     }
     return state.deck.pop();
@@ -769,9 +770,13 @@
     }
     const active = activePlayers(state);
     const nextActive = (i) => { for (let k = 1; k <= n; k++) { const j = (i + k) % n; if (!isOut(state, j)) return j; } return i; };
-    if (state.round > 0) state.dealer = nextActive(state.dealer);
+    // The deal only passes on when the cards are reshuffled: now, or in the middle of the last round
+    // when a 2 emptied the deck. A dealer who finished or left hands it on right away.
+    const low = state.deck.length < 4 * active.length;
+    if (state.round > 0 && (low || state.reshuffled || isOut(state, state.dealer))) state.dealer = nextActive(state.dealer);
+    state.reshuffled = false;
     state.round += 1;
-    if (state.deck.length < 4 * active.length) {
+    if (low) {
       state.deck = shuffleCards(state, state.deck.concat(state.discard));
       state.discard = [];
       log(state, `The deck is running low: ${nameOf(state, state.dealer)} gathers and shuffles all the cards`, { shuffle: true });
