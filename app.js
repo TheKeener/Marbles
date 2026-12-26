@@ -1921,7 +1921,7 @@
       <li>A split 7 must use all 7 spaces.</li>
       <li>With a 2 you move first, then draw the extra card. If that card has no valid move, it is discarded.</li>
       <li>A skipped player keeps their cards and can play later in the round if a move opens up. When nobody can move, the round ends.</li>
-      <li>The dealer moves one seat clockwise each round, and the player after the dealer starts.</li>
+      <li>The same player keeps dealing until the cards are reshuffled. Then the deal moves one seat clockwise. The player after the dealer starts each round.</li>
       <li>The first player to get all four marbles home wins. With 3 or more players, everyone else can agree to keep playing for 2nd place, 3rd place and so on.</li>
     </ul>
     <h3>Computer players</h3>
